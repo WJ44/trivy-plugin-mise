@@ -6,13 +6,13 @@ use serde::{Deserialize, Deserializer};
 use thiserror::Error;
 
 /// Supported `mise.lock` format versions.
-pub const SUPPORTED_LOCKFILE_VERSIONS: &[u64] = &[3, 4];
+pub const SUPPORTED_LOCKFILE_VERSIONS: &[u64] = &[3, 4, 5];
 
 /// Latest supported `mise.lock` format version.
 ///
 /// Prefer [`SUPPORTED_LOCKFILE_VERSIONS`] when checking whether a lockfile
 /// version is supported.
-pub const SUPPORTED_LOCKFILE_VERSION: u64 = 4;
+pub const SUPPORTED_LOCKFILE_VERSION: u64 = 5;
 
 fn format_supported_versions() -> String {
     SUPPORTED_LOCKFILE_VERSIONS
@@ -45,7 +45,7 @@ pub enum MiseLockError {
     InvalidTool { tool: String, reason: String },
 }
 
-/// Parsed representation of a `mise.lock` file (`lockfile_version = 3` or `4`).
+/// Parsed representation of a `mise.lock` file (`lockfile_version = 3`, `4`, or `5`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct MiseLock {
     pub lockfile_version: u64,
@@ -75,7 +75,7 @@ pub struct LockedTool {
     pub extra: BTreeMap<String, toml::Value>,
 }
 
-/// Package-level provenance pin from a `lockfile_version = 4` tool entry
+/// Package-level provenance pin from a `lockfile_version >= 4` tool entry
 /// (for example `provenance = { repository = "github.com/sigstore/sigstore-js" }`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct PackageProvenance {
@@ -292,7 +292,7 @@ mod tests {
 
     #[test]
     fn rejects_unsupported_lockfile_version() {
-        for version in [0_u64, 2, 5] {
+        for version in [0_u64, 2, 6] {
             let content = format!("lockfile_version = {version}\n");
             let err = MiseLock::from_str(&content).unwrap_err();
             assert!(
@@ -302,15 +302,15 @@ mod tests {
             assert_eq!(
                 err.to_string(),
                 format!(
-                    "unsupported mise.lock lockfile_version {version} (supported versions: 3, 4)"
+                    "unsupported mise.lock lockfile_version {version} (supported versions: 3, 4, 5)"
                 )
             );
         }
     }
 
     #[test]
-    fn accepts_lockfile_version_3_and_4() {
-        for version in [3_u64, 4] {
+    fn accepts_supported_lockfile_versions() {
+        for version in [3_u64, 4, 5] {
             let content = format!(
                 r#"
 lockfile_version = {version}
@@ -533,6 +533,36 @@ source = "mise.toml"
         assert_eq!(
             node.extra["install_env"]["NODE_OPTIONS"].as_str(),
             Some("--max-old-space-size=4096")
+        );
+    }
+
+    #[test]
+    fn parses_v5_with_package_pins_and_conflicts() {
+        let content = r#"
+lockfile_version = 5
+
+[package-pins."npm:@sigstore/bundle"]
+repository = "github.com/sigstore/sigstore-js"
+
+[package-pin-conflicts]
+"npm:example" = ["github.com/org/repo-a", "github.com/org/repo-b"]
+
+[[tools."npm:@sigstore/bundle"]]
+version = "3.1.0"
+backend = "npm:@sigstore/bundle"
+specifiers = ["3.1.0"]
+provenance = { repository = "github.com/sigstore/sigstore-js" }
+"#;
+        let lock = MiseLock::from_str(content).unwrap();
+        assert_eq!(lock.lockfile_version, 5);
+        assert_eq!(lock.tools.len(), 1);
+        let bundle = &lock.tools["npm:@sigstore/bundle"][0];
+        assert_eq!(bundle.version, "3.1.0");
+        assert_eq!(
+            bundle.provenance,
+            Some(PackageProvenance {
+                repository: "github.com/sigstore/sigstore-js".to_string(),
+            })
         );
     }
 }

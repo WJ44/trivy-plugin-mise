@@ -8,6 +8,7 @@ use trivy_plugin_mise::purl::tool_to_purl;
 
 const FIXTURE_LOCK: &str = include_str!("fixtures/mise.lock");
 const FIXTURE_V4_LOCK: &str = include_str!("fixtures/mise.v4.lock");
+const FIXTURE_V5_LOCK: &str = include_str!("fixtures/mise.v5.lock");
 const REPO_LOCK: &str = include_str!("../mise.lock");
 const HARNESS_LOCK: &str = include_str!("../.config/mise/mise.lock");
 
@@ -317,4 +318,38 @@ fn parses_v4_fixture_and_normalizes_components() {
         .find(|c| c.name == "slsatool")
         .expect("slsatool component");
     assert_eq!(prop(slsa_comp, "mise:provenance"), Some("slsa"));
+}
+
+#[test]
+fn parses_v5_fixture_and_normalizes_components() {
+    let lock = MiseLock::from_str(FIXTURE_V5_LOCK).expect("v5 fixture mise.lock should parse");
+    assert_eq!(lock.lockfile_version, 5);
+    assert!(SUPPORTED_LOCKFILE_VERSIONS.contains(&lock.lockfile_version));
+    assert_eq!(lock.tools.len(), 6);
+
+    let bundle = &lock.tools["npm:@sigstore/bundle"][0];
+    assert_eq!(
+        bundle.provenance,
+        Some(PackageProvenance {
+            repository: "github.com/sigstore/sigstore-js".to_string(),
+        })
+    );
+
+    let prettier = &lock.tools["npm:prettier"][0];
+    assert_eq!(
+        prettier.sidecars["aube"].path,
+        ".mise/locks/npm-prettier/3.10.1"
+    );
+
+    let components = normalize_lock(&lock, Some("linux-x64")).expect("normalize v5 should succeed");
+    assert_eq!(components.len(), 6);
+
+    let bundle_comp = components
+        .iter()
+        .find(|c| c.purl == "pkg:npm/%40sigstore/bundle@3.1.0")
+        .expect("@sigstore/bundle component");
+    assert_eq!(
+        prop(bundle_comp, "mise:provenance:repository"),
+        Some("github.com/sigstore/sigstore-js")
+    );
 }

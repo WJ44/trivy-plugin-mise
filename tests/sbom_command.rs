@@ -800,6 +800,71 @@ fn sbom_succeeds_on_v4_lockfile_with_provenance_and_sidecars() {
 }
 
 #[test]
+fn sbom_succeeds_on_v5_lockfile_with_package_pins_and_sidecars() {
+    let _guard = lock_trivy();
+    let tmp = TempDir::new().expect("create temp dir");
+    let project_dir = tmp.path().join("project");
+    fs::create_dir_all(&project_dir).unwrap();
+
+    // Start from the repo's harness lockfile & sidecars, upgrade header to lockfile_version = 5,
+    // and add v5 top-level package-pins / package-pin-conflicts tables plus provenance.
+    copy_harness_mise_lock_as_root(&project_dir);
+    let raw = fs::read_to_string(project_dir.join("mise.lock")).unwrap();
+    let v5_lock = format!(
+        "{}\n[package-pins.\"npm:@sigstore/bundle\"]\nrepository = \"github.com/sigstore/sigstore-js\"\n\n[package-pin-conflicts]\n\"npm:example\" = [\"github.com/org/repo-a\", \"github.com/org/repo-b\"]\n\n[[tools.\"npm:@sigstore/bundle\"]]\nversion = \"3.1.0\"\nbackend = \"npm:@sigstore/bundle\"\nspecifiers = [\"3.1.0\"]\nprovenance = {{ repository = \"github.com/sigstore/sigstore-js\" }}\n",
+        raw.replacen("lockfile_version = 3", "lockfile_version = 5", 1)
+    );
+    fs::write(project_dir.join("mise.lock"), v5_lock).unwrap();
+
+    let formulation_out = tmp.path().join("sbom-v5-formulation.cdx.json");
+    let output = bin()
+        .args([
+            "sbom",
+            "--platform",
+            "linux-x64",
+            "--output",
+            formulation_out.to_str().unwrap(),
+            project_dir.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run sbom on v5 lockfile");
+    assert!(
+        output.status.success(),
+        "sbom formulation mode failed on v5 lockfile: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let bom: Value = serde_json::from_str(&fs::read_to_string(&formulation_out).unwrap()).unwrap();
+    assert_valid_cyclonedx_1_7(&bom);
+    let formula_components = bom["formulation"][0]["components"]
+        .as_array()
+        .expect("formulation[0].components should be populated");
+    let bundle = formula_components
+        .iter()
+        .find(|c| c.get("purl").and_then(Value::as_str) == Some("pkg:npm/%40sigstore/bundle@3.1.0"))
+        .expect("v5 npm:@sigstore/bundle component should be present");
+    assert!(
+        bundle["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["name"] == "mise:provenance:repository"
+                && p["value"] == "github.com/sigstore/sigstore-js"),
+        "expected mise:provenance:repository property on @sigstore/bundle"
+    );
+
+    let trivy_formulation = Command::new("trivy")
+        .args(["sbom", "--quiet", formulation_out.to_str().unwrap()])
+        .output()
+        .expect("run trivy sbom on v5 formulation output");
+    assert!(
+        trivy_formulation.status.success(),
+        "trivy sbom failed on v5 formulation output: {}",
+        String::from_utf8_lossy(&trivy_formulation.stderr)
+    );
+}
+
+#[test]
 fn sbom_discovers_this_repository_layered_config_mise_and_root_layout() {
     let _guard = lock_trivy();
     let tmp = TempDir::new().expect("create temp dir");
