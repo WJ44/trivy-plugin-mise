@@ -25,17 +25,17 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install mise
-        uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5
+        uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5
         with:
           cache: true
 
       - name: Format check
-        run: mise x -- lefthook run format-check
+        run: mise run format-check
 
       - name: Lint check
         env:
           RUMDL_OUTPUT_FORMAT: github
-        run: mise x -- lefthook run lint-check
+        run: mise run lint-check
 
   scan:
     name: SBOM and security scan
@@ -45,11 +45,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install mise
-        uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5
+        uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5
         with:
           cache: true
 
-      - name: Generate CycloneDX SBOM
+      - name: Generate and validate CycloneDX SBOM
         run: mise run sbom
 
       - name: Upload SBOM artifact
