@@ -276,7 +276,7 @@ fn sbom_formulation_mode_on_repo_with_app_lockfile_and_mise_lock() {
     let unique_refs: HashSet<&str> = bom_refs.iter().copied().collect();
     assert_eq!(bom_refs.len(), unique_refs.len(), "bom-refs must be unique");
 
-    // Top-level dependencies[] includes both shipped Cargo graph and mise-toolchain graph without polluting root.
+    // Top-level dependencies[] includes both shipped Cargo graph and analyzed toolchain graphs without polluting root.
     let dependencies = bom["dependencies"]
         .as_array()
         .expect("top-level dependencies[] should be an array");
@@ -482,7 +482,7 @@ fn sbom_formulation_mode_on_mise_only_repo_has_empty_components_and_populated_fo
         .expect("dependencies[] should be populated on mise-only repo");
     assert!(
         dependencies.len() > 2,
-        "expected root, mise-toolchain, and transitive entries in dependencies[], got {}",
+        "expected root and analyzed toolchain entries in dependencies[], got {}",
         dependencies.len()
     );
 
@@ -1666,6 +1666,7 @@ fn sbom_opaque_only_tools_emit_unknown_composition_and_valid_graph_roots() {
         String::from_utf8_lossy(&form_out.stderr)
     );
     let form_bom: Value = serde_json::from_slice(&form_out.stdout).unwrap();
+    assert_valid_cyclonedx_1_7(&form_bom);
     let repo_ref = form_bom["metadata"]["component"]["bom-ref"]
         .as_str()
         .unwrap();
@@ -1711,6 +1712,7 @@ fn sbom_opaque_only_tools_emit_unknown_composition_and_valid_graph_roots() {
         .expect("run sbom --mode components on opaque-only repo");
     assert!(comp_out.status.success());
     let comp_bom: Value = serde_json::from_slice(&comp_out.stdout).unwrap();
+    assert_valid_cyclonedx_1_7(&comp_bom);
     assert_eq!(
         comp_bom["dependencies"],
         serde_json::json!([{
