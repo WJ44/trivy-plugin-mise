@@ -912,12 +912,12 @@ fn sbom_discovers_this_repository_layered_config_mise_and_root_layout() {
 
     // Tool from root `mise.toml` + `mise.lock`.
     assert!(
-        formula_purls.contains("pkg:generic/rust@1.100.0"),
+        formula_purls.contains("pkg:generic/rust@1.100.1"),
         "expected rust from root mise.lock in formulation[]"
     );
     let rust = formula_components
         .iter()
-        .find(|c| c.get("purl").and_then(Value::as_str) == Some("pkg:generic/rust@1.100.0"))
+        .find(|c| c.get("purl").and_then(Value::as_str) == Some("pkg:generic/rust@1.100.1"))
         .expect("rust component");
     assert!(rust.get("group").is_none());
     assert_eq!(rust["name"], "rust");

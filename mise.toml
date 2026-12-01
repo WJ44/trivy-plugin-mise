@@ -2,7 +2,7 @@
 # Baseline harness tools and tasks live in `.config/mise/conf.d/harness.toml`.
 
 [tools]
-rust = { version = "1.100.0", components = ["rustfmt", "clippy"] }
+rust = { version = "1.100.1", components = ["rustfmt", "clippy"] }
 
 [tasks.test]
 description = "Run Rust unit and integration tests"
