@@ -236,6 +236,29 @@ fn sbom_formulation_mode_on_repo_with_app_lockfile_and_mise_lock() {
     let repo_root_ref = bom["metadata"]["component"]["bom-ref"]
         .as_str()
         .expect("metadata.component.bom-ref should be present");
+    assert_eq!(
+        workflows[0]["outputs"],
+        serde_json::json!([{
+            "type": "artifact",
+            "resource": { "ref": repo_root_ref }
+        }]),
+        "workflow outputs should link back to metadata.component.bom-ref"
+    );
+    let workflow_resource_refs: Vec<&str> = workflows[0]["resourceReferences"]
+        .as_array()
+        .expect("workflow resourceReferences should be an array")
+        .iter()
+        .filter_map(|r| r.get("ref").and_then(Value::as_str))
+        .collect();
+    assert!(workflow_resource_refs.contains(&"pkg:npm/prettier@3.10.1"));
+    assert!(workflow_resource_refs.contains(&"pkg:npm/%40commitlint/cli@21.2.4"));
+    assert!(
+        workflow_resource_refs
+            .iter()
+            .any(|r| r.starts_with("pkg:github/evilmartians/lefthook@2.2.4")),
+        "workflow resourceReferences should include lefthook"
+    );
+
     let repo_root_dep = dependencies
         .iter()
         .find(|d| d.get("ref").and_then(Value::as_str) == Some(repo_root_ref))
@@ -258,29 +281,28 @@ fn sbom_formulation_mode_on_repo_with_app_lockfile_and_mise_lock() {
         "repository root dependsOn must not include mise toolchain nodes"
     );
 
-    let toolchain_dep = dependencies
-        .iter()
-        .find(|d| d.get("ref").and_then(Value::as_str) == Some("mise-toolchain"))
-        .expect("dependencies[] should include mise-toolchain root");
-    let toolchain_depends_on: Vec<&str> = toolchain_dep["dependsOn"]
-        .as_array()
-        .expect("mise-toolchain dependsOn should be an array")
-        .iter()
-        .filter_map(Value::as_str)
-        .collect();
     assert!(
-        toolchain_depends_on.contains(&"pkg:npm/prettier@3.10.1"),
-        "mise-toolchain dependsOn should include prettier"
-    );
-    assert!(
-        toolchain_depends_on.contains(&"pkg:npm/%40commitlint/cli@21.2.4"),
-        "mise-toolchain dependsOn should include @commitlint/cli"
-    );
-    assert!(
-        toolchain_depends_on
+        !dependencies
             .iter()
-            .any(|r| r.starts_with("pkg:github/evilmartians/lefthook@2.2.4")),
-        "mise-toolchain dependsOn should include lefthook"
+            .any(|d| d.get("ref").and_then(Value::as_str) == Some("mise-toolchain")),
+        "top-level dependencies[] in formulation mode must not use formula bom-ref as graph root"
+    );
+    assert!(
+        !dependencies.iter().any(|d| {
+            d.get("ref")
+                .and_then(Value::as_str)
+                .is_some_and(|r| r.starts_with("pkg:github/evilmartians/lefthook@"))
+        }),
+        "opaque binary tool lefthook must not appear as a dependencies[] ref"
+    );
+
+    let prettier_dep = dependencies
+        .iter()
+        .find(|d| d.get("ref").and_then(Value::as_str) == Some("pkg:npm/prettier@3.10.1"))
+        .expect("analyzed dependency-free tool prettier should have a dependencies[] entry");
+    assert!(
+        prettier_dep["dependsOn"].as_array().unwrap().is_empty(),
+        "analyzed leaf tool prettier should declare dependsOn: []"
     );
 
     let commitlint_dep = dependencies
@@ -291,6 +313,43 @@ fn sbom_formulation_mode_on_repo_with_app_lockfile_and_mise_lock() {
         !commitlint_dep["dependsOn"].as_array().unwrap().is_empty(),
         "expected @commitlint/cli to retain transitive dependsOn edges"
     );
+
+    let compositions = bom["compositions"]
+        .as_array()
+        .expect("compositions[] should be populated");
+    let unknown_comp = compositions
+        .iter()
+        .find(|c| c.get("aggregate").and_then(Value::as_str) == Some("unknown"))
+        .expect("compositions[] should declare unknown coverage for opaque binaries");
+    let unknown_deps: Vec<&str> = unknown_comp["dependencies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        unknown_deps
+            .iter()
+            .any(|r| r.starts_with("pkg:github/evilmartians/lefthook@2.2.4")),
+        "opaque binary lefthook should be declared under compositions[unknown]"
+    );
+    assert!(
+        !unknown_deps.contains(&"pkg:npm/prettier@3.10.1"),
+        "analyzed prettier must not appear under compositions[unknown]"
+    );
+
+    let complete_comp = compositions
+        .iter()
+        .find(|c| c.get("aggregate").and_then(Value::as_str) == Some("complete"))
+        .expect("compositions[] should declare complete coverage for resolved sidecar graphs");
+    let complete_deps: Vec<&str> = complete_comp["dependencies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(complete_deps.contains(&"pkg:npm/prettier@3.10.1"));
+    assert!(complete_deps.contains(&"pkg:npm/%40commitlint/cli@21.2.4"));
 
     // Formulation output must be accepted by `trivy sbom` without regressions.
     let trivy_out = Command::new("trivy")
@@ -371,6 +430,21 @@ fn sbom_formulation_mode_on_mise_only_repo_has_empty_components_and_populated_fo
     let repo_root_ref = bom["metadata"]["component"]["bom-ref"]
         .as_str()
         .expect("metadata.component.bom-ref should be present");
+    assert_eq!(
+        workflows[0]["outputs"],
+        serde_json::json!([{
+            "type": "artifact",
+            "resource": { "ref": repo_root_ref }
+        }])
+    );
+    let workflow_resource_refs: Vec<&str> = workflows[0]["resourceReferences"]
+        .as_array()
+        .expect("workflow resourceReferences should be populated")
+        .iter()
+        .filter_map(|r| r.get("ref").and_then(Value::as_str))
+        .collect();
+    assert!(workflow_resource_refs.contains(&"pkg:npm/%40commitlint/cli@21.2.4"));
+
     let repo_root_dep = dependencies
         .iter()
         .find(|d| d.get("ref").and_then(Value::as_str) == Some(repo_root_ref))
@@ -380,17 +454,32 @@ fn sbom_formulation_mode_on_mise_only_repo_has_empty_components_and_populated_fo
         "empty repo root dependsOn must remain empty"
     );
 
-    let toolchain_dep = dependencies
-        .iter()
-        .find(|d| d.get("ref").and_then(Value::as_str) == Some("mise-toolchain"))
-        .expect("mise-toolchain root should be in dependencies[]");
-    let toolchain_depends_on: Vec<&str> = toolchain_dep["dependsOn"]
+    assert!(
+        !dependencies
+            .iter()
+            .any(|d| d.get("ref").and_then(Value::as_str) == Some("mise-toolchain")),
+        "formulation mode dependencies[] must not use formula bom-ref"
+    );
+    assert!(
+        dependencies
+            .iter()
+            .any(|d| d.get("ref").and_then(Value::as_str)
+                == Some("pkg:npm/%40commitlint/cli@21.2.4")),
+        "expected @commitlint/cli graph root in dependencies[]"
+    );
+    let compositions = bom["compositions"]
         .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(Value::as_str)
-        .collect();
-    assert!(toolchain_depends_on.contains(&"pkg:npm/%40commitlint/cli@21.2.4"));
+        .expect("compositions[] should be populated on mise-only repo");
+    assert!(
+        compositions
+            .iter()
+            .any(|c| c.get("aggregate").and_then(Value::as_str) == Some("unknown"))
+    );
+    assert!(
+        compositions
+            .iter()
+            .any(|c| c.get("aggregate").and_then(Value::as_str) == Some("complete"))
+    );
 
     let trivy_out = Command::new("trivy")
         .args(["sbom", "--quiet", output_path.to_str().unwrap()])
@@ -487,6 +576,49 @@ fn sbom_components_mode_emits_valid_cyclonedx_accepted_by_trivy_sbom() {
     assert!(
         dependencies.len() > 1,
         "expected dependency graph entries in --mode components"
+    );
+    let root_dep = dependencies
+        .iter()
+        .find(|d| d.get("ref").and_then(Value::as_str) == Some("mise-toolchain"))
+        .expect("components mode metadata.component bom-ref should anchor dependencies[]");
+    let root_depends_on: Vec<&str> = root_dep["dependsOn"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(root_depends_on.contains(&"pkg:npm/prettier@3.10.1"));
+    assert!(
+        root_depends_on
+            .iter()
+            .any(|r| r.starts_with("pkg:github/evilmartians/lefthook@2.2.4"))
+    );
+    assert!(
+        !dependencies.iter().any(|d| {
+            d.get("ref")
+                .and_then(Value::as_str)
+                .is_some_and(|r| r.starts_with("pkg:github/evilmartians/lefthook@"))
+        }),
+        "opaque binary lefthook must not appear as a dependencies[] ref in components mode"
+    );
+    let prettier_dep = dependencies
+        .iter()
+        .find(|d| d.get("ref").and_then(Value::as_str) == Some("pkg:npm/prettier@3.10.1"))
+        .expect("analyzed prettier leaf should appear in components mode dependencies[]");
+    assert!(prettier_dep["dependsOn"].as_array().unwrap().is_empty());
+
+    let compositions = bom["compositions"]
+        .as_array()
+        .expect("components mode should emit compositions[]");
+    assert!(
+        compositions
+            .iter()
+            .any(|c| c.get("aggregate").and_then(Value::as_str) == Some("unknown"))
+    );
+    assert!(
+        compositions
+            .iter()
+            .any(|c| c.get("aggregate").and_then(Value::as_str) == Some("complete"))
     );
 
     // Acceptance criterion: passing --mode components output to `trivy sbom` succeeds with exit code 0.
@@ -1216,5 +1348,107 @@ fn sbom_supports_cli_and_env_overrides_for_metadata_component() {
     assert_eq!(
         cli_bom["metadata"]["component"]["authors"],
         serde_json::json!([{ "name": "Carol" }, { "name": "Dave" }])
+    );
+}
+
+#[test]
+fn sbom_opaque_only_tools_emit_unknown_composition_and_valid_graph_roots() {
+    let _guard = lock_trivy();
+    let tmp = TempDir::new().expect("create temp dir");
+    let project_dir = tmp.path().join("opaque-project");
+    fs::create_dir_all(&project_dir).unwrap();
+
+    fs::write(
+        project_dir.join("mise.toml"),
+        "[tools]\nshfmt = \"3.14.1\"\nyq = \"4.54.3\"\n",
+    )
+    .unwrap();
+    fs::write(
+        project_dir.join("mise.lock"),
+        "lockfile_version = 3\n\n[[tools.shfmt]]\nversion = \"3.14.1\"\nbackend = \"aqua:mvdan/sh\"\n\n[[tools.yq]]\nversion = \"4.54.3\"\nbackend = \"aqua:mikefarah/yq\"\n",
+    )
+    .unwrap();
+
+    // Formulation mode: no formula bom-ref in dependencies[], workflow links outputs & resourceReferences,
+    // and compositions[] declares unknown for both opaque binaries without emitting a complete entry.
+    let form_out = bin()
+        .args(["sbom"])
+        .arg(&project_dir)
+        .output()
+        .expect("run sbom on opaque-only repo");
+    assert!(
+        form_out.status.success(),
+        "sbom failed: {}",
+        String::from_utf8_lossy(&form_out.stderr)
+    );
+    let form_bom: Value = serde_json::from_slice(&form_out.stdout).unwrap();
+    let repo_ref = form_bom["metadata"]["component"]["bom-ref"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        form_bom["dependencies"],
+        serde_json::json!([{ "ref": repo_ref, "dependsOn": [] }])
+    );
+    assert_eq!(
+        form_bom["formulation"][0]["workflows"][0]["resourceReferences"],
+        serde_json::json!([
+            { "ref": "pkg:github/mikefarah/yq@4.54.3" },
+            { "ref": "pkg:github/mvdan/sh@3.14.1" }
+        ])
+    );
+    assert_eq!(
+        form_bom["formulation"][0]["workflows"][0]["outputs"],
+        serde_json::json!([{
+            "type": "artifact",
+            "resource": { "ref": repo_ref }
+        }])
+    );
+    assert_eq!(
+        form_bom["compositions"],
+        serde_json::json!([{
+            "aggregate": "unknown",
+            "assemblies": [
+                "pkg:github/mikefarah/yq@4.54.3",
+                "pkg:github/mvdan/sh@3.14.1"
+            ],
+            "dependencies": [
+                "pkg:github/mikefarah/yq@4.54.3",
+                "pkg:github/mvdan/sh@3.14.1"
+            ]
+        }])
+    );
+
+    // Components mode: metadata.component `mise-toolchain` lists both tools in dependsOn,
+    // opaque binaries are omitted as dependency subjects, and compositions[] declares unknown.
+    let comp_out = bin()
+        .args(["sbom", "--mode", "components"])
+        .arg(&project_dir)
+        .output()
+        .expect("run sbom --mode components on opaque-only repo");
+    assert!(comp_out.status.success());
+    let comp_bom: Value = serde_json::from_slice(&comp_out.stdout).unwrap();
+    assert_eq!(
+        comp_bom["dependencies"],
+        serde_json::json!([{
+            "ref": "mise-toolchain",
+            "dependsOn": [
+                "pkg:github/mikefarah/yq@4.54.3",
+                "pkg:github/mvdan/sh@3.14.1"
+            ]
+        }])
+    );
+    assert_eq!(
+        comp_bom["compositions"],
+        serde_json::json!([{
+            "aggregate": "unknown",
+            "assemblies": [
+                "pkg:github/mikefarah/yq@4.54.3",
+                "pkg:github/mvdan/sh@3.14.1"
+            ],
+            "dependencies": [
+                "pkg:github/mikefarah/yq@4.54.3",
+                "pkg:github/mvdan/sh@3.14.1"
+            ]
+        }])
     );
 }

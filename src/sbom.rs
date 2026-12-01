@@ -187,7 +187,10 @@ pub fn write_sbom(bom: &Value, output: Option<&Path>) -> Result<(), SbomError> {
 
 struct MergedToolchain {
     components: Vec<Value>,
+    root_refs: Vec<String>,
     dependencies: Vec<Value>,
+    unknown_refs: Vec<String>,
+    analyzed_refs: Vec<String>,
 }
 
 fn merge_toolchain_bom(
@@ -216,6 +219,8 @@ fn merge_toolchain_bom(
 
     // Map original sidecar bom-ref -> retained bom-ref so dependency edges stay valid after deduplication.
     let mut sidecar_ref_remap: HashMap<String, String> = HashMap::new();
+    // Track components whose dependency graph was actually analyzed via sidecar lockfiles.
+    let mut analyzed_set: BTreeSet<String> = BTreeSet::new();
 
     for raw_comp in sidecar_components {
         let Some(purl) = raw_comp
@@ -237,7 +242,8 @@ fn merge_toolchain_bom(
                 .and_then(Value::as_str)
                 .map(str::to_string)
             {
-                sidecar_ref_remap.insert(orig_ref.to_string(), existing_ref);
+                sidecar_ref_remap.insert(orig_ref.to_string(), existing_ref.clone());
+                analyzed_set.insert(existing_ref);
             }
             if let Some(licenses) = raw_comp.get("licenses")
                 && components[existing_idx].get("licenses").is_none()
@@ -250,6 +256,7 @@ fn merge_toolchain_bom(
 
         if seen_refs.contains(orig_ref) {
             sidecar_ref_remap.insert(orig_ref.to_string(), orig_ref.to_string());
+            analyzed_set.insert(orig_ref.to_string());
             continue;
         }
 
@@ -264,10 +271,17 @@ fn merge_toolchain_bom(
         seen_refs.insert(orig_ref.to_string());
         purl_to_index.insert(purl.to_string(), idx);
         sidecar_ref_remap.insert(orig_ref.to_string(), orig_ref.to_string());
+        analyzed_set.insert(orig_ref.to_string());
         components.push(comp);
     }
 
-    let mut dep_edges: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    // Seed every analyzed component with an empty edge set so dependency-free leaves
+    // explicitly emit `dependsOn: []`, while un-analyzed opaque binaries remain absent
+    // from `dependencies[]` and are reported in `compositions[]` instead.
+    let mut dep_edges: BTreeMap<String, BTreeSet<String>> = analyzed_set
+        .iter()
+        .map(|r| (r.clone(), BTreeSet::new()))
+        .collect();
     let mut has_incoming = HashSet::new();
 
     if let Some(raw_deps) = sidecar_json.get("dependencies").and_then(Value::as_array) {
@@ -294,29 +308,37 @@ fn merge_toolchain_bom(
         }
     }
 
+    let unknown_refs: Vec<String> = mise_root_refs
+        .iter()
+        .filter(|r| !analyzed_set.contains(*r))
+        .cloned()
+        .collect();
+    let analyzed_refs: Vec<String> = analyzed_set.into_iter().collect();
+
     let mut root_depends_on = mise_root_refs;
     for r in &seen_refs {
         if !has_incoming.contains(r) {
             root_depends_on.insert(r.clone());
         }
     }
+    let root_refs: Vec<String> = root_depends_on.into_iter().collect();
 
-    let mut dependencies = Vec::with_capacity(1 + dep_edges.len());
-    dependencies.push(json!({
-        "ref": MISE_TOOLCHAIN_REF,
-        "dependsOn": root_depends_on.into_iter().collect::<Vec<_>>(),
-    }));
-
-    for (dep_ref, targets) in dep_edges {
-        dependencies.push(json!({
-            "ref": dep_ref,
-            "dependsOn": targets.into_iter().collect::<Vec<_>>(),
-        }));
-    }
+    let dependencies = dep_edges
+        .into_iter()
+        .map(|(dep_ref, targets)| {
+            json!({
+                "ref": dep_ref,
+                "dependsOn": targets.into_iter().collect::<Vec<_>>(),
+            })
+        })
+        .collect();
 
     Ok(MergedToolchain {
         components,
+        root_refs,
         dependencies,
+        unknown_refs,
+        analyzed_refs,
     })
 }
 
@@ -365,19 +387,49 @@ fn apply_formulation_toolchain(base: &mut Value, merged: MergedToolchain) -> Res
     ensure_plugin_tool_component(metadata);
     ensure_lifecycles(metadata);
 
+    let subject_ref = metadata
+        .get("component")
+        .and_then(|c| c.get("bom-ref"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
     if !merged.components.is_empty() {
+        let mut workflow = json!({
+            "bom-ref": MISE_TOOLCHAIN_WORKFLOW_REF,
+            "uid": MISE_TOOLCHAIN_REF,
+            "name": MISE_TOOLCHAIN_WORKFLOW_NAME,
+            "description": MISE_TOOLCHAIN_WORKFLOW_DESCRIPTION,
+            "taskTypes": ["build", "lint", "test", "scan"],
+        });
+        if let Some(workflow_obj) = workflow.as_object_mut() {
+            if !merged.root_refs.is_empty() {
+                let resource_refs: Vec<Value> = merged
+                    .root_refs
+                    .iter()
+                    .map(|r| json!({ "ref": r }))
+                    .collect();
+                workflow_obj.insert(
+                    "resourceReferences".to_string(),
+                    Value::Array(resource_refs),
+                );
+            }
+            if let Some(ref target_ref) = subject_ref {
+                workflow_obj.insert(
+                    "outputs".to_string(),
+                    json!([{
+                        "type": "artifact",
+                        "resource": { "ref": target_ref },
+                    }]),
+                );
+            }
+        }
+
         let formula = json!({
             "bom-ref": MISE_TOOLCHAIN_REF,
             "components": merged.components,
-            "workflows": [
-                {
-                    "bom-ref": MISE_TOOLCHAIN_WORKFLOW_REF,
-                    "uid": MISE_TOOLCHAIN_REF,
-                    "name": MISE_TOOLCHAIN_WORKFLOW_NAME,
-                    "description": MISE_TOOLCHAIN_WORKFLOW_DESCRIPTION,
-                    "taskTypes": ["build", "lint", "test", "scan"],
-                }
-            ],
+            "workflows": [workflow],
         });
 
         match obj.get_mut("formulation").and_then(Value::as_array_mut) {
@@ -388,9 +440,45 @@ fn apply_formulation_toolchain(base: &mut Value, merged: MergedToolchain) -> Res
         }
 
         merge_dependencies(obj, merged.dependencies);
+        let compositions = build_compositions(&merged.unknown_refs, &merged.analyzed_refs);
+        merge_compositions(obj, compositions);
     }
 
     Ok(())
+}
+
+fn build_compositions(unknown_refs: &[String], analyzed_refs: &[String]) -> Vec<Value> {
+    let mut compositions = Vec::new();
+    if !unknown_refs.is_empty() {
+        compositions.push(json!({
+            "aggregate": "unknown",
+            "assemblies": unknown_refs,
+            "dependencies": unknown_refs,
+        }));
+    }
+    if !analyzed_refs.is_empty() {
+        compositions.push(json!({
+            "aggregate": "complete",
+            "dependencies": analyzed_refs,
+        }));
+    }
+    compositions
+}
+
+fn merge_compositions(obj: &mut Map<String, Value>, toolchain_compositions: Vec<Value>) {
+    if toolchain_compositions.is_empty() {
+        return;
+    }
+
+    match obj.get_mut("compositions").and_then(Value::as_array_mut) {
+        Some(existing) => existing.extend(toolchain_compositions),
+        None => {
+            obj.insert(
+                "compositions".to_string(),
+                Value::Array(toolchain_compositions),
+            );
+        }
+    }
 }
 
 fn merge_dependencies(obj: &mut Map<String, Value>, toolchain_deps: Vec<Value>) {
@@ -476,11 +564,20 @@ fn build_components_bom(
             }
         }),
     );
+    let mut dependencies = Vec::with_capacity(1 + merged.dependencies.len());
+    dependencies.push(json!({
+        "ref": MISE_TOOLCHAIN_REF,
+        "dependsOn": merged.root_refs,
+    }));
+    dependencies.extend(merged.dependencies);
+
+    let compositions = build_compositions(&merged.unknown_refs, &merged.analyzed_refs);
+
     root.insert("components".to_string(), Value::Array(merged.components));
-    root.insert(
-        "dependencies".to_string(),
-        Value::Array(merged.dependencies),
-    );
+    root.insert("dependencies".to_string(), Value::Array(dependencies));
+    if !compositions.is_empty() {
+        root.insert("compositions".to_string(), Value::Array(compositions));
+    }
 
     let mut bom = Value::Object(root);
     let obj = bom
@@ -1214,7 +1311,31 @@ mod tests {
         assert_eq!(merged.components.len(), 2);
         assert!(merged.components[0].get("licenses").is_some());
         assert_eq!(merged.components[1]["name"], "chalk");
-        assert_eq!(merged.dependencies.len(), 2);
+        assert_eq!(
+            merged.root_refs,
+            vec!["pkg:npm/%40commitlint/cli@21.2.4".to_string()]
+        );
+        assert!(merged.unknown_refs.is_empty());
+        assert_eq!(
+            merged.analyzed_refs,
+            vec![
+                "pkg:npm/%40commitlint/cli@21.2.4".to_string(),
+                "pkg:npm/chalk@5.3.0".to_string(),
+            ]
+        );
+        assert_eq!(
+            merged.dependencies,
+            vec![
+                json!({
+                    "ref": "pkg:npm/%40commitlint/cli@21.2.4",
+                    "dependsOn": ["pkg:npm/chalk@5.3.0"],
+                }),
+                json!({
+                    "ref": "pkg:npm/chalk@5.3.0",
+                    "dependsOn": [],
+                }),
+            ]
+        );
     }
 
     #[test]
@@ -1282,6 +1403,15 @@ mod tests {
                 "name": MISE_TOOLCHAIN_WORKFLOW_NAME,
                 "description": MISE_TOOLCHAIN_WORKFLOW_DESCRIPTION,
                 "taskTypes": ["build", "lint", "test", "scan"],
+                "resourceReferences": [
+                    { "ref": "pkg:npm/%40commitlint/cli@21.2.4" }
+                ],
+                "outputs": [
+                    {
+                        "type": "artifact",
+                        "resource": { "ref": "repo-root-uuid" }
+                    }
+                ],
             })
         );
         let empty_deps = empty_base["dependencies"].as_array().unwrap();
@@ -1293,16 +1423,26 @@ mod tests {
         assert_eq!(
             empty_deps[1],
             json!({
-                "ref": MISE_TOOLCHAIN_REF,
-                "dependsOn": ["pkg:npm/%40commitlint/cli@21.2.4"]
+                "ref": "pkg:npm/%40commitlint/cli@21.2.4",
+                "dependsOn": ["pkg:npm/chalk@5.3.0"]
             })
         );
         assert_eq!(
             empty_deps[2],
             json!({
-                "ref": "pkg:npm/%40commitlint/cli@21.2.4",
-                "dependsOn": ["pkg:npm/chalk@5.3.0"]
+                "ref": "pkg:npm/chalk@5.3.0",
+                "dependsOn": []
             })
+        );
+        assert_eq!(
+            empty_base["compositions"],
+            json!([{
+                "aggregate": "complete",
+                "dependencies": [
+                    "pkg:npm/%40commitlint/cli@21.2.4",
+                    "pkg:npm/chalk@5.3.0"
+                ]
+            }])
         );
 
         // Mixed-repo case: shipped dependencies exist and one package overlaps without duplicating `ref`.
@@ -1337,9 +1477,159 @@ mod tests {
         assert_eq!(
             mixed_deps[2],
             json!({
-                "ref": MISE_TOOLCHAIN_REF,
-                "dependsOn": ["pkg:npm/%40commitlint/cli@21.2.4"]
+                "ref": "pkg:npm/chalk@5.3.0",
+                "dependsOn": []
             })
+        );
+        assert!(
+            !mixed_deps
+                .iter()
+                .any(|d| d.get("ref").and_then(Value::as_str) == Some(MISE_TOOLCHAIN_REF)),
+            "formula bom-ref must not appear in top-level dependencies[]"
+        );
+    }
+
+    #[test]
+    fn merge_and_modes_distinguish_opaque_binaries_from_analyzed_leaf_nodes() {
+        let mise_components = vec![
+            CycloneDxComponent {
+                bom_ref: "pkg:github/evilmartians/lefthook@2.2.4".to_string(),
+                component_type: "application".to_string(),
+                group: Some("evilmartians".to_string()),
+                name: "lefthook".to_string(),
+                version: "2.2.4".to_string(),
+                scope: Some(CycloneDxScope::Excluded),
+                purl: "pkg:github/evilmartians/lefthook@2.2.4".to_string(),
+                hashes: Vec::new(),
+                external_references: Vec::new(),
+                properties: Vec::new(),
+            },
+            CycloneDxComponent {
+                bom_ref: "pkg:npm/prettier@3.10.1".to_string(),
+                component_type: "application".to_string(),
+                group: None,
+                name: "prettier".to_string(),
+                version: "3.10.1".to_string(),
+                scope: Some(CycloneDxScope::Excluded),
+                purl: "pkg:npm/prettier@3.10.1".to_string(),
+                hashes: Vec::new(),
+                external_references: Vec::new(),
+                properties: Vec::new(),
+            },
+        ];
+        // Sidecar only analyzed prettier (zero dependencies); lefthook is an opaque binary.
+        let sidecar_json = json!({
+            "components": [
+                {
+                    "bom-ref": "pkg:npm/prettier@3.10.1",
+                    "type": "library",
+                    "name": "prettier",
+                    "version": "3.10.1",
+                    "purl": "pkg:npm/prettier@3.10.1"
+                }
+            ],
+            "dependencies": []
+        });
+
+        let merged = merge_toolchain_bom(&mise_components, &sidecar_json).unwrap();
+        assert_eq!(
+            merged.unknown_refs,
+            vec!["pkg:github/evilmartians/lefthook@2.2.4".to_string()]
+        );
+        assert_eq!(
+            merged.analyzed_refs,
+            vec!["pkg:npm/prettier@3.10.1".to_string()]
+        );
+        assert_eq!(
+            merged.dependencies,
+            vec![json!({
+                "ref": "pkg:npm/prettier@3.10.1",
+                "dependsOn": [],
+            })]
+        );
+
+        // Verify formulation mode.
+        let mut base = json!({
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.6",
+            "metadata": { "component": { "bom-ref": "repo-root-uuid" } },
+            "components": [],
+            "dependencies": [{ "ref": "repo-root-uuid", "dependsOn": [] }]
+        });
+        apply_formulation_toolchain(&mut base, merged).unwrap();
+
+        assert_eq!(
+            base["compositions"],
+            json!([
+                {
+                    "aggregate": "unknown",
+                    "assemblies": ["pkg:github/evilmartians/lefthook@2.2.4"],
+                    "dependencies": ["pkg:github/evilmartians/lefthook@2.2.4"]
+                },
+                {
+                    "aggregate": "complete",
+                    "dependencies": ["pkg:npm/prettier@3.10.1"]
+                }
+            ])
+        );
+        assert_eq!(
+            base["formulation"][0]["workflows"][0]["resourceReferences"],
+            json!([
+                { "ref": "pkg:github/evilmartians/lefthook@2.2.4" },
+                { "ref": "pkg:npm/prettier@3.10.1" }
+            ])
+        );
+        assert_eq!(
+            base["formulation"][0]["workflows"][0]["outputs"],
+            json!([{
+                "type": "artifact",
+                "resource": { "ref": "repo-root-uuid" }
+            }])
+        );
+
+        // Verify components mode keeps `mise-toolchain` root (metadata.component) + compositions.
+        let merged_comp = merge_toolchain_bom(&mise_components, &sidecar_json).unwrap();
+        let project_dir = tempfile::tempdir().unwrap();
+        let derived = DerivedComponentMetadata {
+            name: Some("sample-tools".to_string()),
+            ..Default::default()
+        };
+        let overrides = ComponentMetadataOverrides::default();
+        let enrichment = MetadataEnrichment {
+            project_root: project_dir.path(),
+            derived: &derived,
+            overrides: &overrides,
+        };
+        let comp_bom = build_components_bom(merged_comp, &enrichment).unwrap();
+        assert_eq!(
+            comp_bom["dependencies"],
+            json!([
+                {
+                    "ref": MISE_TOOLCHAIN_REF,
+                    "dependsOn": [
+                        "pkg:github/evilmartians/lefthook@2.2.4",
+                        "pkg:npm/prettier@3.10.1"
+                    ]
+                },
+                {
+                    "ref": "pkg:npm/prettier@3.10.1",
+                    "dependsOn": []
+                }
+            ])
+        );
+        assert_eq!(
+            comp_bom["compositions"],
+            json!([
+                {
+                    "aggregate": "unknown",
+                    "assemblies": ["pkg:github/evilmartians/lefthook@2.2.4"],
+                    "dependencies": ["pkg:github/evilmartians/lefthook@2.2.4"]
+                },
+                {
+                    "aggregate": "complete",
+                    "dependencies": ["pkg:npm/prettier@3.10.1"]
+                }
+            ])
         );
     }
 
@@ -1355,6 +1645,7 @@ mod tests {
         apply_formulation_toolchain(&mut base, merged).unwrap();
 
         assert!(base.get("formulation").is_none());
+        assert!(base.get("compositions").is_none());
         assert_eq!(
             base["dependencies"],
             json!([{ "ref": "repo-root-uuid", "dependsOn": [] }])
