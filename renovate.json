@@ -3,6 +3,9 @@
   "extends": ["config:best-practices", ":semanticCommitTypeAll(chore)"],
   "labels": ["chore"],
   "ignorePaths": ["**/.mise/**", "**/.config/mise/locks/**"],
+  "pep723": {
+    "managerFilePatterns": ["/(^|/).*\\.py$/"]
+  },
   "customManagers": [
     {
       "customType": "regex",
@@ -21,6 +24,25 @@
       "matchManagers": ["github-actions"],
       "groupName": "github-actions",
       "groupSlug": "github-actions"
+    },
+    {
+      "description": "Group mirrored PEP 723 script dependency updates",
+      "matchManagers": ["pep723"],
+      "matchFileNames": [
+        "host/agent-token-server.py",
+        "tests/run.py",
+        "tests/mutate.py"
+      ],
+      "groupName": "pep723-agent-token-server",
+      "groupSlug": "pep723-agent-token-server"
+    },
+    {
+      "description": "Group mirrored bin/*.py PEP 723 script dependency updates",
+      "matchManagers": ["pep723"],
+      "matchFileNames": ["bin/*.py", "tests/run.py", "tests/mutate.py"],
+      "matchPackageNames": ["markdown-it-py", "mdit-py-plugins", "semver"],
+      "groupName": "pep723-bin",
+      "groupSlug": "pep723-bin"
     },
     {
       "description": "Apply cooldown period to non-major updates to prevent zero-day supply chain issues",

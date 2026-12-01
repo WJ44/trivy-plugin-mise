@@ -1,11 +1,15 @@
 # Formatting and linting. See agent-context/harness/formatting-and-linting.md.
 #
-#   lefthook run format          fix formatting on all files
-#   lefthook run format-check    check formatting on all files, write nothing
-#   lefthook run lint            fix lint issues on all files (where supported)
-#   lefthook run lint-check      check lint issues on all files, write nothing
+# Primary CLI entry points (defined in .config/mise/conf.d/harness.toml):
+#   mise run format          fix formatting on all files
+#   mise run format-check    check formatting on all files, write nothing
+#   mise run lint            fix lint issues on all files (where supported)
+#   mise run lint-check      check lint issues on all files, write nothing
+#   mise run check           run format-check and lint-check
 #
-# Add --file <path> (repeatable) to any command to limit it to specific files.
+# Direct `lefthook run <name>` remains supported (used by git hooks and
+# hooks/post-edit). Add `-- --file <path>` to `mise run` (or `--file <path>` to
+# `lefthook run`, repeatable) to limit checks to specific files.
 #
 # Every tool gets every file and picks out the ones it handles: Prettier skips unknown
 # files (--ignore-unknown), shfmt --find keeps shell files (by extension or shebang).
@@ -69,12 +73,13 @@ post-checkout:
           "worktree "*)
             wt="${line#worktree }"
             wt_real=$(cd "$wt" 2>/dev/null && pwd -P) || continue
-            if [ "$wt_real" != "$cur_root" ] && [ -f "$wt_real/bin/harness.py" ]; then
-              if python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then
-                python3 "$wt_real/bin/harness.py" hydrate-worktree --source-worktree "$wt_real" --root "$cur_root" --quiet
-              else
-                "$wt_real/bin/harness.py" hydrate-worktree --source-worktree "$wt_real" --root "$cur_root" --quiet
-              fi
+            if [ "$wt_real" != "$cur_root" ] && [ -f "$wt_real/bin/harness.py" ] && {
+              (grep -qxF "# --- harness:release:start ---" "$wt_real/.gitignore" 2>/dev/null &&
+                grep -qxF "# --- harness:release:end ---" "$wt_real/.gitignore" 2>/dev/null) ||
+                [ -f "$wt_real/AGENTS.md" ] ||
+                [ -f "$wt_real/.harness.json" ]
+            }; then
+              "$wt_real/bin/harness.py" hydrate-worktree --root "$cur_root" --quiet
               break
             fi
             ;;
@@ -147,6 +152,10 @@ lint:
             name: decisions
             glob: "{decisions/*.md,decisions/harness/*.md,./decisions/*.md,./decisions/harness/*.md}"
             run: bin/validate-decisions.py {files}
+          - &context_links_job
+            name: context-links
+            glob: "*.md"
+            run: bin/validate-context-links.py {files}
     - &trivyignore_job
       name: trivyignore
       glob: "{.trivyignore.yaml,./.trivyignore.yaml}"
@@ -171,6 +180,7 @@ lint-check:
       glob: "*.md"
       run: rumdl check {files}
     - *decisions_job
+    - *context_links_job
     - *trivyignore_job
     - *tombi_lint_job
     # Intentionally check-only (omitted from `lint`) so hooks/post-edit does not

@@ -8,21 +8,55 @@
 node = "26.13.1"
 "npm:prettier" = "3.10.1"
 shfmt = "3.14.1"
-lefthook = "2.2.2"
+lefthook = "2.2.4"
 tombi = "1.11.3"
 shellcheck = "0.11.0"
 "npm:@commitlint/cli" = "21.2.4"
 trivy = "0.76.2"
-uv = "0.13.9"
+uv = "0.13.10"
 ripgrep = "16.0.0"
 yq = "4.54.3"
 "github:newren/git-filter-repo" = "2.47.0"
-"aqua:rvben/rumdl" = "0.3.5"
-"github:WJ44/trivy-plugin-mise" = "1.1.0"
+"aqua:rvben/rumdl" = "0.3.8"
+"github:WJ44/trivy-plugin-mise" = "v1.3.0"
+"aqua:CycloneDX/cyclonedx-cli" = "0.33.1"
+
+# Disable implicit lefthook hook-sync on wrapper tasks so parallel [tasks.check]
+# dependencies never race on .git/hooks/; git hooks are installed via lefthook install.
+[tasks.format]
+description = "Auto-format all files (supports -- --file <path>)"
+env = { LEFTHOOK_NO_AUTO_INSTALL = "1" }
+run = "lefthook run format"
+
+[tasks.format-check]
+description = "Check formatting on all files without modifying files"
+env = { LEFTHOOK_NO_AUTO_INSTALL = "1" }
+run = "lefthook run format-check"
+
+[tasks.lint]
+description = "Lint and auto-fix all files where supported (supports -- --file <path>)"
+env = { LEFTHOOK_NO_AUTO_INSTALL = "1" }
+run = "lefthook run lint"
+
+[tasks.lint-check]
+description = "Check for lint issues on all files without modifying files"
+env = { LEFTHOOK_NO_AUTO_INSTALL = "1" }
+run = "lefthook run lint-check"
+
+[tasks.check]
+description = "Run formatting and linting checks"
+depends = ["format-check", "lint-check"]
 
 [tasks.sbom]
-description = "Generate CycloneDX JSON Software Bill of Materials (SBOM)"
-run = "trivy-plugin-mise sbom --output sbom.cdx.json"
+description = "Generate and validate CycloneDX 1.7 JSON Software Bill of Materials (SBOM)"
+run = [
+  "trivy-plugin-mise sbom --output sbom.cdx.json",
+  "mise run sbom-validate",
+]
+
+[tasks.sbom-validate]
+description = "Validate sbom.cdx.json offline against CycloneDX 1.7 schema"
+run = "cyclonedx validate --input-file sbom.cdx.json --input-format json --input-version v1_7 --fail-on-errors"
 
 [tasks.scan]
 description = "Scan repository and toolchain for vulnerabilities and licenses"

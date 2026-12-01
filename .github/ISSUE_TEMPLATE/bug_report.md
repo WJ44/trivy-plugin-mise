@@ -2,7 +2,7 @@
 name: Bug Report
 about: Report a defect, error, or unexpected behavior
 title: ""
-labels: ["bug"]
+labels: ["bug", "needs-refinement"]
 ---
 
 ## Problem

@@ -189,11 +189,16 @@ dual licensed as above, without any additional terms or conditions.
 
 ### Formatting, Linting & Security
 
-| Command                     | Description                                                 |
-| --------------------------- | ----------------------------------------------------------- |
-| `lefthook run format`       | Auto-format all files (`--file <path>` for specific files)  |
-| `lefthook run format-check` | Check formatting without modifying files                    |
-| `lefthook run lint`         | Lint and auto-fix all files where supported                 |
-| `lefthook run lint-check`   | Check for lint issues without modifying files               |
-| `mise run sbom`             | Generate CycloneDX SBOM (`sbom.cdx.json`)                   |
-| `mise run scan`             | Scan dependencies for CVEs and license compliance via Trivy |
+Run `mise tasks` to list all baseline and project tasks (`format*` and `lint*`
+delegate to `lefthook`, which git hooks also invoke directly):
+
+| Command                  | Description                                                   |
+| ------------------------ | ------------------------------------------------------------- |
+| `mise run format`        | Auto-format all files (`-- --file <path>` for specific files) |
+| `mise run format-check`  | Check formatting without modifying files                      |
+| `mise run lint`          | Lint and auto-fix all files where supported                   |
+| `mise run lint-check`    | Check for lint issues without modifying files                 |
+| `mise run check`         | Run both `format-check` and `lint-check`                      |
+| `mise run sbom`          | Generate and validate CycloneDX 1.7 SBOM (`sbom.cdx.json`)    |
+| `mise run sbom-validate` | Validate `sbom.cdx.json` offline against CycloneDX 1.7        |
+| `mise run scan`          | Scan dependencies for CVEs and license compliance via Trivy   |

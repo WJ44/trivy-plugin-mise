@@ -2,7 +2,7 @@
 name: Design Decision
 about: Frame a design choice, trade-off evaluation, or decision record
 title: ""
-labels: ["decision"]
+labels: ["decision", "needs-refinement"]
 ---
 
 ## Context & Question

@@ -2,7 +2,7 @@
 name: Feature / Task
 about: Define a new capability, tool integration, or improvement
 title: ""
-labels: ["enhancement"]
+labels: ["enhancement", "needs-refinement"]
 ---
 
 ## Problem / Motivation

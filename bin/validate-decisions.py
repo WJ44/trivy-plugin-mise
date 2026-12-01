@@ -1,7 +1,9 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.11"
-# dependencies = []
+# dependencies = [
+#     "markdown-it-py==4.3.0",
+# ]
 # ///
 """Validate decision record headers, required sections, and README index tables."""
 
@@ -14,13 +16,14 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from markdown_it import MarkdownIt
+from markdown_it.rules_block.table import escapedSplit
+from markdown_it.token import Token
+
 RECORD_FILENAME_RE = re.compile(
     r"^(?P<num>\d{3})-(?P<slug>[a-z0-9]+(?:-[a-z0-9]+)*)\.md$"
 )
-H1_RE = re.compile(r"^#\s+(?P<num>\d{3}):\s+(?P<title>\S.*?)\s*$")
-ANY_H1_RE = re.compile(r"^#\s+\S")
-H2_RE = re.compile(r"^##\s+(?P<title>.+?)\s*$")
-FENCE_RE = re.compile(r"^\s{0,3}(?P<fence>`{3,}|~{3,})")
+H1_RE = re.compile(r"^(?P<num>\d{3}):\s+(?P<title>\S.*?)\s*$")
 
 META_START_RE = re.compile(r"^- \*\*(?P<key>[A-Za-z]+):\*\*(?:\s+(?P<val>.*))?$")
 REQUIRED_META_KEYS = ("Status", "Finality", "Scope", "Date")
@@ -34,10 +37,11 @@ DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 REQUIRED_SECTIONS = ("Context", "Decision", "Options Considered", "Consequences")
 INDEX_COLUMNS = ["ID", "Title", "Status", "Finality", "Date"]
-TABLE_SEP_RE = re.compile(r"^\|?(?:\s*:?-+:?\s*\|)+(?:\s*:?-+:?\s*)?\|?$")
 INDEX_ID_RE = re.compile(
     r"^\[(?P<num>\d{3})\]\((?P<file>\d{3}-[a-z0-9]+(?:-[a-z0-9]+)*\.md)\)$"
 )
+
+_MD_PARSER = MarkdownIt("commonmark").enable("table")
 
 
 @dataclass(frozen=True)
@@ -56,28 +60,6 @@ def display_path(path: Path, cwd: Path) -> str:
         return path.resolve().relative_to(cwd.resolve()).as_posix()
     except ValueError:
         return path.as_posix()
-
-
-def update_fence_state(
-    line: str, fence_char: str | None, fence_len: int
-) -> tuple[bool, str | None, int]:
-    """Track fenced code blocks; return (is_fence_line, fence_char, fence_len)."""
-    fence_match = FENCE_RE.match(line)
-    if not fence_match:
-        return False, fence_char, fence_len
-
-    marker = fence_match.group("fence")
-    if fence_char is None:
-        return True, marker[0], len(marker)
-
-    if (
-        marker[0] == fence_char
-        and len(marker) >= fence_len
-        and not line[fence_match.end() :].strip()
-    ):
-        return True, None, 0
-
-    return True, fence_char, fence_len
 
 
 def parse_finality(value: str) -> str | None:
@@ -147,48 +129,52 @@ def validate_status(
 
 
 def parse_h1(
-    lines: list[str], filename_num: str, rel: str, errors: list[str]
+    tokens: list[Token], filename_num: str, rel: str, errors: list[str]
 ) -> tuple[int, str] | None:
     """Validate and extract the leading `# NNN: <Title>` line index and title."""
-    for idx, line in enumerate(lines):
-        if not line.strip():
-            continue
-        h1_match = H1_RE.match(line)
-        if not h1_match:
-            errors.append(
-                f"{rel}:{idx + 1}: first heading must match '# {filename_num}: <Title>'"
-            )
-            return None
-        h1_num = h1_match.group("num")
-        if h1_num != filename_num:
-            errors.append(
-                f"{rel}:{idx + 1}: H1 ID '{h1_num}' does not match filename prefix '{filename_num}'"
-            )
-        return idx, h1_match.group("title").strip()
+    if not tokens:
+        errors.append(f"{rel}: file is empty; expected '# {filename_num}: <Title>'")
+        return None
 
-    errors.append(f"{rel}: file is empty; expected '# {filename_num}: <Title>'")
-    return None
+    first = tokens[0]
+    lineno = (first.map[0] + 1) if first.map else 1
+    if first.type != "heading_open" or first.tag != "h1" or first.markup != "#":
+        errors.append(
+            f"{rel}:{lineno}: first heading must match '# {filename_num}: <Title>'"
+        )
+        return None
+
+    h1_match = H1_RE.match(tokens[1].content)
+    if not h1_match:
+        errors.append(
+            f"{rel}:{lineno}: first heading must match '# {filename_num}: <Title>'"
+        )
+        return None
+
+    h1_num = h1_match.group("num")
+    if h1_num != filename_num:
+        errors.append(
+            f"{rel}:{lineno}: H1 ID '{h1_num}' does not match filename prefix '{filename_num}'"
+        )
+    return lineno - 1, h1_match.group("title").strip()
 
 
 def parse_metadata(
     lines: list[str],
     start_index: int,
+    body_start_index: int,
     filename_num: str,
     existing_filenames: set[str],
     rel: str,
     errors: list[str],
-) -> tuple[int, str, str, str]:
+) -> tuple[str, str, str]:
     """Parse and validate header metadata bullets up to the first H2 heading."""
     meta: dict[str, str] = {}
     meta_order: list[str] = []
     current_key: str | None = None
-    body_start_index = len(lines)
 
-    for idx in range(start_index, len(lines)):
+    for idx in range(start_index, body_start_index):
         line = lines[idx]
-        if H2_RE.match(line):
-            body_start_index = idx
-            break
         if not line.strip():
             current_key = None
             continue
@@ -255,45 +241,39 @@ def parse_metadata(
                     f"{rel}: invalid calendar Date {date_val!r}; expected YYYY-MM-DD"
                 )
 
-    return body_start_index, status_val, expected_index_finality, date_val
+    return status_val, expected_index_finality, date_val
 
 
 def validate_sections(
-    lines: list[str], body_start_index: int, rel: str, errors: list[str]
+    tokens: list[Token], first_h2_tok_idx: int | None, rel: str, errors: list[str]
 ) -> None:
     """Verify required H2 sections exist in order with non-empty content."""
     h2s: list[str] = []
     section_has_content: dict[str, bool] = {}
     current_h2: str | None = None
-    fence_char: str | None = None
-    fence_len = 0
 
-    for idx in range(body_start_index, len(lines)):
-        line = lines[idx]
-        is_fence, fence_char, fence_len = update_fence_state(
-            line, fence_char, fence_len
-        )
-        if is_fence or fence_char is not None:
-            if current_h2 is not None and (is_fence or line.strip()):
-                section_has_content[current_h2] = True
-            continue
+    idx = first_h2_tok_idx if first_h2_tok_idx is not None else len(tokens)
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok.type == "heading_open" and tok.level == 0:
+            lineno = (tok.map[0] + 1) if tok.map else 1
+            if tok.tag == "h1":
+                errors.append(
+                    f"{rel}:{lineno}: unexpected level-1 heading in decision body"
+                )
+                idx += 3
+                continue
+            if tok.tag == "h2":
+                title = tokens[idx + 1].content.strip()
+                h2s.append(title)
+                current_h2 = title
+                section_has_content.setdefault(title, False)
+                idx += 3
+                continue
 
-        if ANY_H1_RE.match(line):
-            errors.append(
-                f"{rel}:{idx + 1}: unexpected level-1 heading in decision body"
-            )
-            continue
-
-        h2_match = H2_RE.match(line)
-        if h2_match:
-            title = h2_match.group("title").strip()
-            h2s.append(title)
-            current_h2 = title
-            section_has_content.setdefault(title, False)
-            continue
-
-        if current_h2 is not None and line.strip():
+        if current_h2 is not None and tok.map is not None:
             section_has_content[current_h2] = True
+        idx += 1
 
     missing_sections = [s for s in REQUIRED_SECTIONS if s not in h2s]
     duplicate_sections = [s for s in REQUIRED_SECTIONS if h2s.count(s) > 1]
@@ -334,15 +314,37 @@ def parse_and_validate_record(
         return None
 
     lines = text.splitlines()
-    h1_parsed = parse_h1(lines, filename_num, rel, errors)
+    tokens = _MD_PARSER.parse(text)
+    h1_parsed = parse_h1(tokens, filename_num, rel, errors)
     if h1_parsed is None:
         return None
 
     h1_index, h1_title = h1_parsed
-    body_start_index, status_val, expected_index_finality, date_val = parse_metadata(
-        lines, h1_index + 1, filename_num, existing_filenames, rel, errors
+    first_h2_tok_idx = next(
+        (
+            idx
+            for idx in range(1, len(tokens))
+            if tokens[idx].type == "heading_open"
+            and tokens[idx].tag == "h2"
+            and tokens[idx].level == 0
+        ),
+        None,
     )
-    validate_sections(lines, body_start_index, rel, errors)
+    body_start_index = (
+        tokens[first_h2_tok_idx].map[0]
+        if first_h2_tok_idx is not None and tokens[first_h2_tok_idx].map is not None
+        else len(lines)
+    )
+    status_val, expected_index_finality, date_val = parse_metadata(
+        lines,
+        h1_index + 1,
+        body_start_index,
+        filename_num,
+        existing_filenames,
+        rel,
+        errors,
+    )
+    validate_sections(tokens, first_h2_tok_idx, rel, errors)
 
     return ParsedRecord(
         num=filename_num,
@@ -354,68 +356,50 @@ def parse_and_validate_record(
     )
 
 
-def split_table_row(line: str) -> list[str]:
-    """Split a Markdown pipe table row into trimmed cell strings."""
-    stripped = line.strip()
-    stripped = stripped.removeprefix("|")
-    if stripped.endswith("|") and not stripped.endswith("\\|"):
-        stripped = stripped[:-1]
-    cells: list[str] = []
-    buf: list[str] = []
-    escaped = False
-    for ch in stripped:
-        if escaped:
-            buf.append(ch)
-            escaped = False
-        elif ch == "\\":
-            escaped = True
-            buf.append(ch)
-        elif ch == "|":
-            cells.append("".join(buf).strip())
-            buf.clear()
-        else:
-            buf.append(ch)
-    cells.append("".join(buf).strip())
-    return cells
+def _split_raw_table_row(line: str) -> list[str]:
+    """Split a Markdown pipe table row using markdown-it's escapedSplit without padding."""
+    cols = escapedSplit(line.strip())
+    if cols and cols[0] == "":
+        cols.pop(0)
+    if cols and cols[-1] == "":
+        cols.pop()
+    return [col.strip() for col in cols]
 
 
-def extract_index_tables(lines: list[str]) -> list[list[tuple[int, list[str]]]]:
-    """Find all Markdown tables matching INDEX_COLUMNS outside code fences."""
+def extract_index_tables(text: str) -> list[list[tuple[int, list[str]]]]:
+    """Find all GFM Markdown tables matching INDEX_COLUMNS outside code fences."""
+    lines = text.splitlines()
+    tokens = _MD_PARSER.parse(text)
     tables: list[list[tuple[int, list[str]]]] = []
-    fence_char: str | None = None
-    fence_len = 0
     idx = 0
 
-    while idx < len(lines):
-        line = lines[idx]
-        is_fence, fence_char, fence_len = update_fence_state(
-            line, fence_char, fence_len
-        )
-        if is_fence or fence_char is not None:
+    while idx < len(tokens):
+        if tokens[idx].type != "table_open":
             idx += 1
             continue
-
-        if "|" in line and idx + 1 < len(lines):
-            header_cells = split_table_row(line)
-            sep_line = lines[idx + 1].strip()
-            if (
-                header_cells == INDEX_COLUMNS
-                and "|" in sep_line
-                and TABLE_SEP_RE.match(sep_line)
-                and len(split_table_row(sep_line)) == len(INDEX_COLUMNS)
-            ):
-                rows: list[tuple[int, list[str]]] = []
-                row_idx = idx + 2
-                while row_idx < len(lines):
-                    row_line = lines[row_idx].strip()
-                    if not row_line or "|" not in row_line:
-                        break
-                    rows.append((row_idx + 1, split_table_row(row_line)))
-                    row_idx += 1
-                tables.append(rows)
-                idx = row_idx
-                continue
-
+        headers: list[str] = []
+        rows: list[tuple[int, list[str]]] = []
+        in_thead = False
+        in_tbody = False
+        idx += 1
+        while idx < len(tokens) and tokens[idx].type != "table_close":
+            tok = tokens[idx]
+            if tok.type == "thead_open":
+                in_thead = True
+            elif tok.type == "thead_close":
+                in_thead = False
+            elif tok.type == "tbody_open":
+                in_tbody = True
+            elif tok.type == "tbody_close":
+                in_tbody = False
+            elif in_thead and tok.type == "th_open":
+                headers.append(tokens[idx + 1].content.strip())
+            elif in_tbody and tok.type == "tr_open" and tok.map is not None:
+                row_idx = tok.map[0]
+                rows.append((row_idx + 1, _split_raw_table_row(lines[row_idx])))
+            idx += 1
+        if headers == INDEX_COLUMNS:
+            tables.append(rows)
         idx += 1
 
     return tables
@@ -435,12 +419,12 @@ def validate_readme_index(
         return
 
     try:
-        lines = readme_path.read_text(encoding="utf-8").splitlines()
+        text = readme_path.read_text(encoding="utf-8")
     except UnicodeDecodeError as exc:
         errors.append(f"{rel}: file is not valid UTF-8 ({exc})")
         return
 
-    index_tables = extract_index_tables(lines)
+    index_tables = extract_index_tables(text)
     if not index_tables:
         errors.append(
             f"{rel}: missing decision index table with header "

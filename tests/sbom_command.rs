@@ -154,7 +154,7 @@ fn sbom_formulation_mode_on_repo_with_app_lockfile_and_mise_lock() {
     assert!(
         formula_purls
             .iter()
-            .any(|p| p.starts_with("pkg:github/evilmartians/lefthook@2.2.2")),
+            .any(|p| p.starts_with("pkg:github/evilmartians/lefthook@2.2.4")),
         "expected lefthook from mise.lock in formulation[]"
     );
     assert!(
@@ -177,7 +177,7 @@ fn sbom_formulation_mode_on_repo_with_app_lockfile_and_mise_lock() {
         .find(|c| {
             c.get("purl")
                 .and_then(Value::as_str)
-                .is_some_and(|p| p.starts_with("pkg:github/evilmartians/lefthook@2.2.2"))
+                .is_some_and(|p| p.starts_with("pkg:github/evilmartians/lefthook@2.2.4"))
         })
         .expect("lefthook component present");
     assert!(
@@ -261,7 +261,7 @@ fn sbom_formulation_mode_on_repo_with_app_lockfile_and_mise_lock() {
     assert!(
         toolchain_depends_on
             .iter()
-            .any(|r| r.starts_with("pkg:github/evilmartians/lefthook@2.2.2")),
+            .any(|r| r.starts_with("pkg:github/evilmartians/lefthook@2.2.4")),
         "mise-toolchain dependsOn should include lefthook"
     );
 
@@ -614,7 +614,7 @@ fn sbom_discovers_this_repository_layered_config_mise_and_root_layout() {
     assert!(
         formula_purls
             .iter()
-            .any(|p| p.starts_with("pkg:github/evilmartians/lefthook@2.2.2")),
+            .any(|p| p.starts_with("pkg:github/evilmartians/lefthook@2.2.4")),
         "expected lefthook from .config/mise/mise.lock in formulation[]"
     );
     assert!(
@@ -655,7 +655,7 @@ fn sbom_filters_stale_lockfile_tools_and_excludes_their_sidecars_with_stderr_war
     // Declare ONLY `npm:prettier` and `lefthook` in `mise.toml` so `npm:@commitlint/cli` and others are stale.
     fs::write(
         project_dir.join("mise.toml"),
-        "[tools]\n\"npm:prettier\" = \"3.10.1\"\nlefthook = \"2.2.2\"\n",
+        "[tools]\n\"npm:prettier\" = \"3.10.1\"\nlefthook = \"2.2.4\"\n",
     )
     .unwrap();
 
@@ -695,7 +695,7 @@ fn sbom_filters_stale_lockfile_tools_and_excludes_their_sidecars_with_stderr_war
     assert!(
         purls
             .iter()
-            .any(|p| p.starts_with("pkg:github/evilmartians/lefthook@2.2.2"))
+            .any(|p| p.starts_with("pkg:github/evilmartians/lefthook@2.2.4"))
     );
     assert!(
         !purls.contains("pkg:npm/%40commitlint/cli@21.2.4"),
