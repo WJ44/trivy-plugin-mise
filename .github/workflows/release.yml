@@ -46,7 +46,7 @@ jobs:
             exit 1
           fi
 
-  build:
+  build-core:
     name: Build (${{ matrix.archive_suffix }})
     needs: verify
     runs-on: ${{ matrix.os }}
@@ -62,16 +62,6 @@ jobs:
           - os: ubuntu-latest
             target: aarch64-unknown-linux-musl
             archive_suffix: linux-arm64
-            bin: trivy-plugin-mise
-            ext: tar.gz
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            archive_suffix: macos-x64
-            bin: trivy-plugin-mise
-            ext: tar.gz
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            archive_suffix: macos-arm64
             bin: trivy-plugin-mise
             ext: tar.gz
           - os: windows-latest
@@ -131,12 +121,12 @@ jobs:
       - name: Upload archive artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dist-${{ matrix.archive_suffix }}
+          name: dist-core-${{ matrix.archive_suffix }}
           path: dist/*
 
-  release:
-    name: Publish GitHub Release
-    needs: build
+  release-core:
+    name: Publish GitHub Release (core)
+    needs: build-core
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -146,10 +136,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Download build artifacts
+      - name: Download core build artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: dist-*
+          pattern: dist-core-*
           merge-multiple: true
           path: dist
 
@@ -175,3 +165,80 @@ jobs:
               --title "${GITHUB_REF_NAME}" \
               --generate-notes
           fi
+
+  build-macos:
+    name: Build (macOS)
+    needs: verify
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install mise
+        uses: jdx/mise-action@b44d12e7d0d8ee7461bb893e1b1993500433185b # v5
+        with:
+          cache: true
+
+      - name: Add Rust targets
+        run: |
+          mise x -- rustup target add \
+            x86_64-apple-darwin \
+            aarch64-apple-darwin
+
+      - name: Build and package macOS release binaries
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for entry in \
+            "x86_64-apple-darwin:macos-x64" \
+            "aarch64-apple-darwin:macos-arm64"; do
+            target="${entry%%:*}"
+            suffix="${entry#*:}"
+            mise x -- cargo build --release --locked --target "${target}"
+            tar -czf "dist/trivy-plugin-mise-${suffix}.tar.gz" \
+              -C "target/${target}/release" "trivy-plugin-mise"
+          done
+
+      - name: Upload archive artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-macos
+          path: dist/*
+
+  release-macos:
+    name: Publish GitHub Release (macOS)
+    needs: [build-macos, release-core]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+
+      - name: Generate SHA-256 checksums
+        run: |
+          cd dist
+          sha256sum *.tar.gz *.zip > checksums.txt
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: "dist/*-macos-*.tar.gz,dist/checksums.txt"
+
+      - name: Upload macOS artifacts to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${GITHUB_REF_NAME}" \
+            dist/*-macos-*.tar.gz \
+            dist/checksums.txt \
+            --clobber
