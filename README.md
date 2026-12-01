@@ -32,12 +32,13 @@ generation and vulnerability scanning.
   are warned on `stderr` and omitted, while lockfile-only targets continue to
   work cleanly.
 - **`mise.lock` & Sidecar Lockfile Extraction:** Normalizes `mise.lock`
-  (`lockfile_version = 3` and `4`) backends (`npm`, `pipx`/`python`, `cargo`,
-  `aqua`/`github`/`ubi`, `go`, and generic tools) into standard Package URLs
-  (PURLs) with platform checksums, download URLs, and provenance properties.
-  Verifies SHA-256 digests and materializes sidecar lockfiles (`aube-lock.yaml`
-  mapped to `pnpm-lock.yaml`, `uv.lock`, `Cargo.lock`, etc.) in an ephemeral
-  workspace for Trivy inspection without mutating the repository.
+  (`lockfile_version = 3`, `4`, and `5`) backends (`npm`, `pipx`/`python`,
+  `cargo`, `aqua`/`github`/`ubi`, `go`, and generic tools) into standard Package
+  URLs (PURLs) with platform checksums, download URLs, and provenance
+  properties. Verifies SHA-256 digests and materializes sidecar lockfiles
+  (`aube-lock.yaml` mapped to `pnpm-lock.yaml`, `uv.lock`, `Cargo.lock`, etc.)
+  in an ephemeral workspace for Trivy inspection without mutating the
+  repository.
 - **Multi-Tier Vulnerability & License Scanning (`scan`):**
   1. **Repository tier (`repo`):** Scans repository dependencies for
      vulnerabilities and license compliance (`--scanners vuln,license`),

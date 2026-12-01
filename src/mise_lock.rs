@@ -75,7 +75,7 @@ pub struct LockedTool {
     pub extra: BTreeMap<String, toml::Value>,
 }
 
-/// Package-level provenance pin from a `lockfile_version = 4` tool entry
+/// Package-level provenance pin from a `lockfile_version >= 4` tool entry
 /// (for example `provenance = { repository = "github.com/sigstore/sigstore-js" }`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct PackageProvenance {

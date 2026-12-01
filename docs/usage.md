@@ -323,13 +323,12 @@ tools:
   `mise` configuration files keep all lockfile entries and sidecar directories
   without warnings.
 
-### `mise.lock` Parsing (`lockfile_version = 3` and `4`)
+### `mise.lock` Parsing (`lockfile_version = 3`, `4`, and `5`)
 
 `trivy-plugin-mise` parses every discovered (or `--mise-lock`-configured)
-lockfile. It supports `lockfile_version = 3` and `lockfile_version = 4`
-(returning an error on unsupported lockfile versions) and supports both
-single-table (`[tools.<name>]`) and array-of-tables (`[[tools.<name>]]`) tool
-definitions.
+lockfile. It supports `lockfile_version = 3`, `4`, and `5` (returning an error
+on unsupported lockfile versions) and supports both single-table
+(`[tools.<name>]`) and array-of-tables (`[[tools.<name>]]`) tool definitions.
 
 Each locked tool entry is normalized into a CycloneDX `application` component
 using its effective backend (`tool.backend` when present, or the
@@ -362,7 +361,7 @@ Each normalized `mise.lock` component sets `bom-ref` to its PURL and records
   - `mise:tool`: Tool name key in `mise.lock`.
   - `mise:backend`: Effective backend specifier (e.g. `aqua:aquasecurity/trivy`
     or `npm:@commitlint/cli`).
-  - `mise:provenance:repository`: Emitted when a `lockfile_version = 4` tool
+  - `mise:provenance:repository`: Emitted when a `lockfile_version >= 4` tool
     entry records a package provenance repository pin (for example
     `provenance = { repository = "github.com/sigstore/sigstore-js" }`).
   - `mise:<sidecar>:path` and `mise:<sidecar>:digest`: Emitted when a tool entry
