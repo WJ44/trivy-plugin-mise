@@ -55,6 +55,22 @@ pub enum Commands {
         /// Custom `mise` lockfile path(s) (repeatable; overrides standard lockfile discovery).
         #[arg(long = "mise-lock", value_name = "PATH")]
         mise_lock: Vec<PathBuf>,
+        /// Override `metadata.component.name` in the generated SBOM [env: TRIVY_PLUGIN_MISE_COMPONENT_NAME].
+        #[arg(long = "component-name", value_name = "NAME")]
+        component_name: Option<String>,
+        /// Override `metadata.component.version` in the generated SBOM [env: TRIVY_PLUGIN_MISE_COMPONENT_VERSION].
+        #[arg(long = "component-version", value_name = "VERSION")]
+        component_version: Option<String>,
+        /// Override `metadata.component.supplier.name` in the generated SBOM [env: TRIVY_PLUGIN_MISE_COMPONENT_SUPPLIER].
+        #[arg(long = "component-supplier", value_name = "SUPPLIER")]
+        component_supplier: Option<String>,
+        /// Override `metadata.component.authors[].name` (repeatable) [env: TRIVY_PLUGIN_MISE_COMPONENT_AUTHORS].
+        #[arg(
+            long = "component-author",
+            visible_alias = "component-authors",
+            value_name = "AUTHOR"
+        )]
+        component_authors: Vec<String>,
         /// Target repository path.
         #[arg(default_value = ".")]
         path: PathBuf,
@@ -448,6 +464,47 @@ mod tests {
                 assert_eq!(args.target, PathBuf::from("/tmp/project"));
             }
             other => panic!("expected Scan command, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_sbom_component_metadata_flags() {
+        let cli = Cli::try_parse_from([
+            "trivy-plugin-mise",
+            "sbom",
+            "--component-name",
+            "my-service",
+            "--component-version",
+            "2.4.0",
+            "--component-supplier",
+            "Acme Corp",
+            "--component-author",
+            "Alice",
+            "--component-authors",
+            "Bob",
+            "/tmp/project",
+        ])
+        .expect("sbom component metadata flags should parse");
+
+        match cli.into_command() {
+            Commands::Sbom {
+                component_name,
+                component_version,
+                component_supplier,
+                component_authors,
+                path,
+                ..
+            } => {
+                assert_eq!(component_name.as_deref(), Some("my-service"));
+                assert_eq!(component_version.as_deref(), Some("2.4.0"));
+                assert_eq!(component_supplier.as_deref(), Some("Acme Corp"));
+                assert_eq!(
+                    component_authors,
+                    vec!["Alice".to_string(), "Bob".to_string()]
+                );
+                assert_eq!(path, PathBuf::from("/tmp/project"));
+            }
+            other => panic!("expected Sbom command, got {other:?}"),
         }
     }
 }
