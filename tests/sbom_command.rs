@@ -229,7 +229,7 @@ fn sbom_formulation_mode_on_repo_with_app_lockfile_and_mise_lock() {
         formula_components.len()
     );
 
-    // Verify lefthook has platform hash and mise:* properties.
+    // Verify lefthook has group/name, scope, platform hash, externalReferences hashes, and mise:* properties.
     let lefthook = formula_components
         .iter()
         .find(|c| {
@@ -238,9 +238,19 @@ fn sbom_formulation_mode_on_repo_with_app_lockfile_and_mise_lock() {
                 .is_some_and(|p| p.starts_with("pkg:github/evilmartians/lefthook@2.2.4"))
         })
         .expect("lefthook component present");
+    assert_eq!(lefthook["group"], "evilmartians");
+    assert_eq!(lefthook["name"], "lefthook");
+    assert_eq!(lefthook["scope"], "excluded");
     assert!(
         !lefthook["hashes"].as_array().unwrap().is_empty(),
         "expected platform hashes on lefthook when --platform linux-x64 is set"
+    );
+    assert!(
+        !lefthook["externalReferences"][0]["hashes"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "expected distribution externalReferences[].hashes[] on lefthook"
     );
     assert!(
         lefthook["properties"]
@@ -249,6 +259,14 @@ fn sbom_formulation_mode_on_repo_with_app_lockfile_and_mise_lock() {
             .iter()
             .any(|p| p["name"] == "mise:tool" && p["value"] == "lefthook")
     );
+
+    let commitlint = formula_components
+        .iter()
+        .find(|c| c.get("purl").and_then(Value::as_str) == Some("pkg:npm/%40commitlint/cli@21.2.4"))
+        .expect("@commitlint/cli component present");
+    assert_eq!(commitlint["group"], "@commitlint");
+    assert_eq!(commitlint["name"], "cli");
+    assert_eq!(commitlint["scope"], "excluded");
 
     // Ensure unique bom-refs across formulation components.
     let bom_refs: Vec<&str> = formula_components
@@ -498,6 +516,33 @@ fn sbom_components_mode_emits_valid_cyclonedx_accepted_by_trivy_sbom() {
         "standalone toolchain SBOM should not include shipped Cargo dependencies"
     );
 
+    // Without --platform, multi-platform distribution externalReferences still carry hashes.
+    let lefthook = components
+        .iter()
+        .find(|c| {
+            c.get("purl")
+                .and_then(Value::as_str)
+                .is_some_and(|p| p.starts_with("pkg:github/evilmartians/lefthook@2.2.4"))
+        })
+        .expect("lefthook in components mode");
+    assert_eq!(lefthook["group"], "evilmartians");
+    assert_eq!(lefthook["name"], "lefthook");
+    assert_eq!(lefthook["scope"], "excluded");
+    assert!(lefthook.get("hashes").is_none());
+    let ext_refs = lefthook["externalReferences"]
+        .as_array()
+        .expect("lefthook externalReferences");
+    assert!(ext_refs.len() > 1);
+    assert!(
+        ext_refs.iter().all(|r| {
+            r["type"] == "distribution"
+                && r["hashes"]
+                    .as_array()
+                    .is_some_and(|h| !h.is_empty() && h[0]["alg"] == "SHA-256")
+        }),
+        "expected SHA-256 hashes on all multi-platform distribution externalReferences"
+    );
+
     let dependencies = bom["dependencies"].as_array().unwrap();
     assert!(
         dependencies.len() > 1,
@@ -673,7 +718,38 @@ fn sbom_discovers_this_repository_layered_config_mise_and_root_layout() {
         formula_purls.contains("pkg:generic/rust@1.100.0"),
         "expected rust from root mise.lock in formulation[]"
     );
+    let rust = formula_components
+        .iter()
+        .find(|c| c.get("purl").and_then(Value::as_str) == Some("pkg:generic/rust@1.100.0"))
+        .expect("rust component");
+    assert!(rust.get("group").is_none());
+    assert_eq!(rust["name"], "rust");
+    assert_eq!(rust["scope"], "excluded");
+
     // Tools from `.config/mise/conf.d/harness.toml` + `.config/mise/mise.lock`.
+    let rumdl = formula_components
+        .iter()
+        .find(|c| {
+            c.get("purl")
+                .and_then(Value::as_str)
+                .is_some_and(|p| p.starts_with("pkg:github/rvben/rumdl@"))
+        })
+        .expect("rumdl component");
+    assert_eq!(rumdl["group"], "rvben");
+    assert_eq!(rumdl["name"], "rumdl");
+    assert_eq!(rumdl["scope"], "excluded");
+
+    let plugin = formula_components
+        .iter()
+        .find(|c| {
+            c.get("purl")
+                .and_then(Value::as_str)
+                .is_some_and(|p| p.starts_with("pkg:github/wj44/trivy-plugin-mise@"))
+        })
+        .expect("trivy-plugin-mise component");
+    assert_eq!(plugin["group"], "WJ44");
+    assert_eq!(plugin["name"], "trivy-plugin-mise");
+    assert_eq!(plugin["scope"], "excluded");
     assert!(
         formula_purls
             .iter()
@@ -1203,4 +1279,222 @@ fn cyclonedx_1_7_schema_validator_rejects_invalid_bom_structures() {
             "expected invalid BOM case `{label}` to fail CycloneDX 1.7 schema validation"
         );
     }
+}
+
+#[test]
+fn sbom_enriches_metadata_from_git_and_manifest_in_formulation_and_components_modes() {
+    let _guard = lock_trivy();
+    let tmp = TempDir::new().expect("create temp dir");
+    let git_repo = tmp.path().join("git-only-project");
+    fs::create_dir_all(&git_repo).unwrap();
+    copy_harness_mise_lock_as_root(&git_repo);
+
+    // Initialize a git repository with no language manifest, an origin remote, and an annotated/lightweight tag.
+    let run_git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&git_repo)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run_git(&["init"]);
+    run_git(&["config", "user.email", "test@example.com"]);
+    run_git(&["config", "user.name", "Test User"]);
+    run_git(&[
+        "remote",
+        "add",
+        "origin",
+        "git@github.com:acme/sample-harness.git",
+    ]);
+    run_git(&["add", "."]);
+    run_git(&["commit", "-m", "chore: initial fixture"]);
+    run_git(&["tag", "v2.3.4"]);
+
+    // Run formulation mode with `.` as PATH to ensure `.` is replaced by derived metadata.
+    let formulation_out = bin()
+        .current_dir(&git_repo)
+        .args(["sbom", "."])
+        .output()
+        .expect("run sbom . in git repo");
+    assert!(
+        formulation_out.status.success(),
+        "sbom failed: {}",
+        String::from_utf8_lossy(&formulation_out.stderr)
+    );
+
+    let form_bom: Value = serde_json::from_slice(&formulation_out.stdout).unwrap();
+    assert_eq!(form_bom["metadata"]["component"]["name"], "sample-harness");
+    assert_eq!(form_bom["metadata"]["component"]["version"], "2.3.4");
+    assert_eq!(
+        form_bom["metadata"]["component"]["purl"],
+        "pkg:github/acme/sample-harness@2.3.4"
+    );
+    assert_eq!(
+        form_bom["metadata"]["component"]["externalReferences"],
+        serde_json::json!([
+            { "type": "vcs", "url": "https://github.com/acme/sample-harness" }
+        ])
+    );
+    assert_eq!(
+        form_bom["metadata"]["lifecycles"],
+        serde_json::json!([{ "phase": "pre-build" }])
+    );
+    let form_tools = form_bom["metadata"]["tools"]["components"]
+        .as_array()
+        .expect("metadata.tools.components should be an array");
+    assert!(form_tools.iter().any(|t| t["name"] == "trivy"));
+    assert!(
+        form_tools.iter().any(|t| {
+            t["name"] == env!("CARGO_PKG_NAME") && t["version"] == env!("CARGO_PKG_VERSION")
+        }),
+        "expected trivy-plugin-mise in formulation metadata.tools.components"
+    );
+
+    // Run components mode on the same git-only repo.
+    let comp_out = bin()
+        .args(["sbom", "--mode", "components"])
+        .arg(&git_repo)
+        .output()
+        .expect("run sbom --mode components on git repo");
+    assert!(comp_out.status.success());
+
+    let comp_bom: Value = serde_json::from_slice(&comp_out.stdout).unwrap();
+    assert_eq!(
+        comp_bom["metadata"]["component"]["bom-ref"],
+        "mise-toolchain"
+    );
+    assert_eq!(comp_bom["metadata"]["component"]["name"], "sample-harness");
+    assert_eq!(comp_bom["metadata"]["component"]["version"], "2.3.4");
+    assert_eq!(
+        comp_bom["metadata"]["component"]["purl"],
+        "pkg:github/acme/sample-harness@2.3.4"
+    );
+    assert_eq!(
+        comp_bom["metadata"]["lifecycles"],
+        serde_json::json!([{ "phase": "pre-build" }])
+    );
+    let comp_tools = comp_bom["metadata"]["tools"]["components"]
+        .as_array()
+        .expect("components mode metadata.tools.components should be an array");
+    assert!(comp_tools.iter().any(|t| {
+        t["name"] == env!("CARGO_PKG_NAME") && t["version"] == env!("CARGO_PKG_VERSION")
+    }));
+}
+
+#[test]
+fn sbom_supports_cli_and_env_overrides_for_metadata_component() {
+    let _guard = lock_trivy();
+    let tmp = TempDir::new().expect("create temp dir");
+    let project_dir = tmp.path().join("project");
+    fs::create_dir_all(&project_dir).unwrap();
+    fs::copy(
+        repo_root().join("Cargo.toml"),
+        project_dir.join("Cargo.toml"),
+    )
+    .unwrap();
+    fs::copy(
+        repo_root().join("Cargo.lock"),
+        project_dir.join("Cargo.lock"),
+    )
+    .unwrap();
+    copy_dir_all(&repo_root().join("src"), &project_dir.join("src"));
+    copy_harness_mise_lock_as_root(&project_dir);
+
+    // Environment variable overrides apply in formulation mode.
+    let env_path = tmp.path().join("env-sbom.cdx.json");
+    let env_out = bin()
+        .args(["sbom", "--output", env_path.to_str().unwrap()])
+        .arg(&project_dir)
+        .env("TRIVY_PLUGIN_MISE_COMPONENT_NAME", "env-product")
+        .env("TRIVY_PLUGIN_MISE_COMPONENT_VERSION", "9.8.7")
+        .env("TRIVY_PLUGIN_MISE_COMPONENT_SUPPLIER", "Env Supplier LLC")
+        .env("TRIVY_PLUGIN_MISE_COMPONENT_AUTHORS", "Alice, Bob")
+        .output()
+        .expect("run sbom with env overrides");
+    assert!(
+        env_out.status.success(),
+        "sbom with env overrides failed: {}",
+        String::from_utf8_lossy(&env_out.stderr)
+    );
+
+    let env_bom: Value = serde_json::from_str(&fs::read_to_string(&env_path).unwrap()).unwrap();
+    assert_eq!(env_bom["metadata"]["component"]["name"], "env-product");
+    assert_eq!(env_bom["metadata"]["component"]["version"], "9.8.7");
+    assert_eq!(
+        env_bom["metadata"]["component"]["supplier"],
+        serde_json::json!({ "name": "Env Supplier LLC" })
+    );
+    assert_eq!(
+        env_bom["metadata"]["component"]["authors"],
+        serde_json::json!([{ "name": "Alice" }, { "name": "Bob" }])
+    );
+    assert_eq!(
+        env_bom["metadata"]["component"]["externalReferences"],
+        serde_json::json!([
+            { "type": "vcs", "url": "https://github.com/WJ44/trivy-plugin-mise" }
+        ])
+    );
+
+    // Verify `trivy sbom` still accepts the enriched BOM.
+    let trivy_check = Command::new("trivy")
+        .args(["sbom", "--quiet", env_path.to_str().unwrap()])
+        .output()
+        .expect("run trivy sbom on env-overridden BOM");
+    assert!(
+        trivy_check.status.success(),
+        "trivy sbom failed on env-overridden BOM: {}",
+        String::from_utf8_lossy(&trivy_check.stderr)
+    );
+
+    // CLI flags take precedence over environment variables (also verify in components mode).
+    let cli_out = bin()
+        .args([
+            "sbom",
+            "--mode",
+            "components",
+            "--component-name",
+            "cli-product",
+            "--component-version",
+            "3.2.1",
+            "--component-supplier",
+            "CLI Org",
+            "--component-author",
+            "Carol",
+            "--component-author",
+            "Dave",
+        ])
+        .arg(&project_dir)
+        .env("TRIVY_PLUGIN_MISE_COMPONENT_NAME", "env-product")
+        .env("TRIVY_PLUGIN_MISE_COMPONENT_VERSION", "9.8.7")
+        .env("TRIVY_PLUGIN_MISE_COMPONENT_SUPPLIER", "Env Supplier LLC")
+        .env("TRIVY_PLUGIN_MISE_COMPONENT_AUTHORS", "Alice, Bob")
+        .output()
+        .expect("run sbom with CLI overrides");
+    assert!(
+        cli_out.status.success(),
+        "sbom with CLI overrides failed: {}",
+        String::from_utf8_lossy(&cli_out.stderr)
+    );
+
+    let cli_bom: Value = serde_json::from_slice(&cli_out.stdout).unwrap();
+    assert_eq!(
+        cli_bom["metadata"]["component"]["bom-ref"],
+        "mise-toolchain"
+    );
+    assert_eq!(cli_bom["metadata"]["component"]["name"], "cli-product");
+    assert_eq!(cli_bom["metadata"]["component"]["version"], "3.2.1");
+    assert_eq!(
+        cli_bom["metadata"]["component"]["supplier"],
+        serde_json::json!({ "name": "CLI Org" })
+    );
+    assert_eq!(
+        cli_bom["metadata"]["component"]["authors"],
+        serde_json::json!([{ "name": "Carol" }, { "name": "Dave" }])
+    );
 }

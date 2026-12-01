@@ -176,17 +176,21 @@ trivy-plugin-mise sbom [OPTIONS] [PATH] [-- <TRIVY_ARGS>...]
 trivy mise sbom [OPTIONS] [PATH] [-- <TRIVY_ARGS>...]
 ```
 
-| Argument / Flag        | Default       | Description                                                                                                                                                                                            |
-| ---------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `[PATH]`               | `.`           | Target repository directory containing `mise` configuration files, lockfiles, and/or sidecar lock directories.                                                                                         |
-| `--mode <MODE>`        | `formulation` | Output mode: `formulation` (product SBOM via `trivy fs` + `mise` toolchain under `formulation[]`) or `components` (standalone `mise` toolchain SBOM under top-level `components[]`).                   |
-| `-o, --output <PATH>`  | stdout        | Write pretty-printed CycloneDX 1.7 JSON to `<PATH>` (creating parent directories if needed) instead of standard output.                                                                                |
-| `--platform <TRIPLE>`  | _(none)_      | Target platform triple (for example `linux-x64`, `linux-arm64`, `macos-arm64`, `windows-x64`). Selects platform-specific component `hashes[]`, download URLs, and provenance; when omitted, emits all. |
-| `--no-verify-digests`  | `false`       | Skip SHA-256 digest verification for sidecar lockfiles against `mise.lock` `digest` entries. By default, digest mismatches abort SBOM generation with a non-zero exit code.                            |
-| `--include-local`      | `false`       | Include machine-local `mise` configuration and lockfiles (`*.local.toml` and `*.local.lock`), which are excluded by default for reproducible repository/CI SBOMs.                                      |
-| `--mise-config <PATH>` | _(auto)_      | Custom `mise` configuration file path (repeatable). Overrides standard config file discovery; relative paths resolve against `[PATH]` first, then the current working directory.                       |
-| `--mise-lock <PATH>`   | _(auto)_      | Custom `mise` lockfile path (repeatable). Overrides standard lockfile discovery; relative paths resolve against `[PATH]` first, then the current working directory.                                    |
-| `-- <TRIVY_ARGS>...`   | _(none)_      | Additional arguments forwarded directly to underlying `trivy fs --format cyclonedx` invocations (for example `-- --skip-dirs vendor --offline-scan`).                                                  |
+| Argument / Flag               | Default       | Description                                                                                                                                                                                            |
+| ----------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `[PATH]`                      | `.`           | Target repository directory containing `mise` configuration files, lockfiles, and/or sidecar lock directories.                                                                                         |
+| `--mode <MODE>`               | `formulation` | Output mode: `formulation` (product SBOM via `trivy fs` + `mise` toolchain under `formulation[]`) or `components` (standalone `mise` toolchain SBOM under top-level `components[]`).                   |
+| `-o, --output <PATH>`         | stdout        | Write pretty-printed CycloneDX 1.7 JSON to `<PATH>` (creating parent directories if needed) instead of standard output.                                                                                |
+| `--platform <TRIPLE>`         | _(none)_      | Target platform triple (for example `linux-x64`, `linux-arm64`, `macos-arm64`, `windows-x64`). Selects platform-specific component `hashes[]`, download URLs, and provenance; when omitted, emits all. |
+| `--no-verify-digests`         | `false`       | Skip SHA-256 digest verification for sidecar lockfiles against `mise.lock` `digest` entries. By default, digest mismatches abort SBOM generation with a non-zero exit code.                            |
+| `--include-local`             | `false`       | Include machine-local `mise` configuration and lockfiles (`*.local.toml` and `*.local.lock`), which are excluded by default for reproducible repository/CI SBOMs.                                      |
+| `--mise-config <PATH>`        | _(auto)_      | Custom `mise` configuration file path (repeatable). Overrides standard config file discovery; relative paths resolve against `[PATH]` first, then the current working directory.                       |
+| `--mise-lock <PATH>`          | _(auto)_      | Custom `mise` lockfile path (repeatable). Overrides standard lockfile discovery; relative paths resolve against `[PATH]` first, then the current working directory.                                    |
+| `--component-name <NAME>`     | _(auto)_      | Override `metadata.component.name` in the generated SBOM (env: `TRIVY_PLUGIN_MISE_COMPONENT_NAME`). When omitted, auto-derived from manifests, git remote, or directory basename.                      |
+| `--component-version <VER>`   | _(auto)_      | Override `metadata.component.version` in the generated SBOM (env: `TRIVY_PLUGIN_MISE_COMPONENT_VERSION`). When omitted, auto-derived from manifests or `git describe --tags --always`.                 |
+| `--component-supplier <NAME>` | _(none)_      | Set `metadata.component.supplier.name` in the generated SBOM (env: `TRIVY_PLUGIN_MISE_COMPONENT_SUPPLIER`).                                                                                            |
+| `--component-author <AUTHOR>` | _(none)_      | Set `metadata.component.authors[].name` in the generated SBOM (repeatable; alias: `--component-authors`; env: `TRIVY_PLUGIN_MISE_COMPONENT_AUTHORS` comma-separated).                                  |
+| `-- <TRIVY_ARGS>...`          | _(none)_      | Additional arguments forwarded directly to underlying `trivy fs --format cyclonedx` invocations (for example `-- --skip-dirs vendor --offline-scan`).                                                  |
 
 ### `scan` (Default Subcommand)
 
@@ -437,6 +441,24 @@ lockfile-relative `locks/` directory).
 properties while merging license metadata discovered by Trivy from sidecars) and
 remaps transitive dependency edges under a `"mise-toolchain"` root reference.
 
+In both `--mode formulation` and `--mode components`, `sbom` also enriches
+top-level `metadata`:
+
+- **`metadata.component`:** Auto-derives `name`, `version`, VCS
+  `externalReferences`, and `purl` (when applicable) from project manifests
+  (`Cargo.toml`, `package.json`, `pyproject.toml`, `go.mod`) and local `git`
+  metadata (`origin` remote, `git describe --tags --always`), falling back to
+  the canonicalized directory basename instead of `"."`. Optional
+  `--component-name`, `--component-version`, `--component-supplier`, and
+  `--component-author` flags (or `TRIVY_PLUGIN_MISE_COMPONENT_*` environment
+  variables) override derived values without affecting
+  `metadata.component.bom-ref`.
+- **`metadata.tools.components`:** Includes `trivy-plugin-mise` (name, version,
+  and repository VCS reference) alongside `trivy` in `formulation` mode as well
+  as `components` mode.
+- **`metadata.lifecycles`:** Populates `[{"phase": "pre-build"}]` when no
+  lifecycle phase is already present.
+
 ### `--mode formulation` (Default)
 
 Use `--mode formulation` when generating the primary SBOM for a repository or
@@ -472,10 +494,12 @@ itself (for example, to ingest into an external SBOM analysis tool that only
 inspects top-level `components[]`):
 
 - Skips scanning the repository root for product dependencies.
-- Emits a standalone CycloneDX 1.7 document whose `metadata.component` is
-  `{ "bom-ref": "mise-toolchain", "type": "application", "name": "<dir-name>" }`
-  and whose top-level `components[]` and `dependencies[]` contain the
-  `mise.lock` tools and `.mise/locks/` transitive packages directly.
+- Emits a standalone CycloneDX 1.7 document whose `metadata.component` has
+  `"bom-ref": "mise-toolchain"`, `"type": "application"`, and the enriched
+  subject identity (`name`, `version`, `purl`, VCS `externalReferences`, and any
+  configured `supplier`/`authors`), and whose top-level `components[]` and
+  `dependencies[]` contain the `mise.lock` tools and `.mise/locks/` transitive
+  packages directly.
 
 ---
 

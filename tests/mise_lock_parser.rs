@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
-use trivy_plugin_mise::component::{CycloneDxComponent, CycloneDxHash, normalize_lock};
+use trivy_plugin_mise::component::{
+    CycloneDxComponent, CycloneDxHash, CycloneDxScope, normalize_lock,
+};
 use trivy_plugin_mise::mise_lock::{MiseLock, PackageProvenance, SUPPORTED_LOCKFILE_VERSIONS};
 use trivy_plugin_mise::purl::tool_to_purl;
 
@@ -112,6 +114,8 @@ fn normalizes_fixture_to_cyclonedx_components() {
         .iter()
         .find(|c| c.name == "trivy")
         .expect("trivy component");
+    assert_eq!(trivy.group.as_deref(), Some("aquasecurity"));
+    assert_eq!(trivy.scope, Some(CycloneDxScope::Excluded));
     assert_eq!(trivy.purl, "pkg:github/aquasecurity/trivy@0.76.2");
     assert_eq!(
         trivy.hashes,
@@ -120,6 +124,8 @@ fn normalizes_fixture_to_cyclonedx_components() {
             content: "bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf".to_string(),
         }]
     );
+    assert_eq!(trivy.external_references.len(), 1);
+    assert_eq!(trivy.external_references[0].hashes, trivy.hashes);
     assert_eq!(prop(trivy, "mise:backend"), Some("aqua:aquasecurity/trivy"));
     assert_eq!(prop(trivy, "mise:provenance"), Some("cosign"));
 
@@ -127,19 +133,59 @@ fn normalizes_fixture_to_cyclonedx_components() {
         .iter()
         .find(|c| c.name == "prettier")
         .expect("prettier component");
+    assert_eq!(prettier.group, None);
+    assert_eq!(prettier.scope, Some(CycloneDxScope::Excluded));
     assert_eq!(prettier.purl, "pkg:npm/prettier@3.9.10");
     assert_eq!(
         prop(prettier, "mise:aube:path"),
         Some(".mise/locks/npm-prettier/3.9.10")
     );
 
+    let commitlint = components
+        .iter()
+        .find(|c| c.purl == "pkg:npm/%40commitlint/cli@21.2.4")
+        .expect("commitlint component");
+    assert_eq!(commitlint.group.as_deref(), Some("@commitlint"));
+    assert_eq!(commitlint.name, "cli");
+    assert_eq!(commitlint.scope, Some(CycloneDxScope::Excluded));
+
+    let gh = components
+        .iter()
+        .find(|c| c.purl == "pkg:github/cli/cli@2.67.0")
+        .expect("github:cli/cli component");
+    assert_eq!(gh.group.as_deref(), Some("cli"));
+    assert_eq!(gh.name, "cli");
+
+    let shfmt = components
+        .iter()
+        .find(|c| prop(c, "mise:tool") == Some("shfmt"))
+        .expect("shfmt component");
+    assert_eq!(shfmt.group.as_deref(), Some("mvdan"));
+    assert_eq!(shfmt.name, "sh");
+
     let lefthook = components
         .iter()
         .find(|c| c.name == "lefthook")
         .expect("lefthook component");
+    assert_eq!(lefthook.group.as_deref(), Some("evilmartians"));
     assert_eq!(
         prop(lefthook, "mise:provenance"),
         Some("github-attestations")
+    );
+
+    // Multi-platform normalization populates externalReferences[].hashes[] for every platform.
+    let multi_components = normalize_lock(&lock, None).expect("multi-platform normalize");
+    let multi_lefthook = multi_components
+        .iter()
+        .find(|c| c.name == "lefthook")
+        .expect("multi-platform lefthook");
+    assert!(multi_lefthook.hashes.is_empty());
+    assert_eq!(multi_lefthook.external_references.len(), 2);
+    assert!(
+        multi_lefthook
+            .external_references
+            .iter()
+            .all(|r| r.hashes.len() == 1 && r.hashes[0].alg == "SHA-256")
     );
 }
 
@@ -153,6 +199,8 @@ fn parses_and_normalizes_repository_mise_lock() {
         .iter()
         .find(|c| c.name == "rust")
         .expect("rust in repo mise.lock");
+    assert_eq!(rust.group, None);
+    assert_eq!(rust.scope, Some(CycloneDxScope::Excluded));
     assert_eq!(prop(rust, "mise:backend"), Some("core:rust"));
 
     let harness_lock =
@@ -163,7 +211,28 @@ fn parses_and_normalizes_repository_mise_lock() {
         .iter()
         .find(|c| c.name == "trivy")
         .expect("trivy in .config/mise/mise.lock");
+    assert_eq!(trivy.group.as_deref(), Some("aquasecurity"));
+    assert_eq!(trivy.scope, Some(CycloneDxScope::Excluded));
+    assert!(
+        trivy
+            .external_references
+            .iter()
+            .all(|r| !r.hashes.is_empty()),
+        "expected hashes on trivy distribution externalReferences"
+    );
     assert_eq!(prop(trivy, "mise:provenance"), Some("cosign"));
+
+    let rumdl = harness_components
+        .iter()
+        .find(|c| c.name == "rumdl")
+        .expect("rumdl in .config/mise/mise.lock");
+    assert_eq!(rumdl.group.as_deref(), Some("rvben"));
+
+    let plugin = harness_components
+        .iter()
+        .find(|c| c.name == "trivy-plugin-mise")
+        .expect("trivy-plugin-mise in .config/mise/mise.lock");
+    assert_eq!(plugin.group.as_deref(), Some("WJ44"));
 }
 
 #[test]
@@ -222,6 +291,9 @@ fn parses_v4_fixture_and_normalizes_components() {
         .iter()
         .find(|c| c.purl == "pkg:npm/%40sigstore/bundle@3.1.0")
         .expect("@sigstore/bundle component");
+    assert_eq!(bundle_comp.group.as_deref(), Some("@sigstore"));
+    assert_eq!(bundle_comp.name, "bundle");
+    assert_eq!(bundle_comp.scope, Some(CycloneDxScope::Excluded));
     assert_eq!(
         prop(bundle_comp, "mise:provenance:repository"),
         Some("github.com/sigstore/sigstore-js")
