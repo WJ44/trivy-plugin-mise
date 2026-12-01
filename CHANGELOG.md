@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.0](https://github.com/WJ44/trivy-plugin-mise/compare/v1.4.0...v1.5.0) (2026-12-01)
+
+
+### Features
+
+* support mise.lock format version 5 ([#56](https://github.com/WJ44/trivy-plugin-mise/issues/56)) ([bf05a43](https://github.com/WJ44/trivy-plugin-mise/commit/bf05a43b20cae67ec3196b199ccc5c531ae582ef))
+
 ## [1.4.0](https://github.com/WJ44/trivy-plugin-mise/compare/v1.3.0...v1.4.0) (2026-12-01)
 
 
