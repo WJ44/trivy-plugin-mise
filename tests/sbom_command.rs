@@ -1329,6 +1329,7 @@ fn sbom_enriches_metadata_from_git_and_manifest_in_formulation_and_components_mo
     );
 
     let form_bom: Value = serde_json::from_slice(&formulation_out.stdout).unwrap();
+    assert_valid_cyclonedx_1_7(&form_bom);
     assert_eq!(form_bom["metadata"]["component"]["name"], "sample-harness");
     assert_eq!(form_bom["metadata"]["component"]["version"], "2.3.4");
     assert_eq!(
@@ -1365,6 +1366,7 @@ fn sbom_enriches_metadata_from_git_and_manifest_in_formulation_and_components_mo
     assert!(comp_out.status.success());
 
     let comp_bom: Value = serde_json::from_slice(&comp_out.stdout).unwrap();
+    assert_valid_cyclonedx_1_7(&comp_bom);
     assert_eq!(
         comp_bom["metadata"]["component"]["bom-ref"],
         "mise-toolchain"
@@ -1424,6 +1426,7 @@ fn sbom_supports_cli_and_env_overrides_for_metadata_component() {
     );
 
     let env_bom: Value = serde_json::from_str(&fs::read_to_string(&env_path).unwrap()).unwrap();
+    assert_valid_cyclonedx_1_7(&env_bom);
     assert_eq!(env_bom["metadata"]["component"]["name"], "env-product");
     assert_eq!(env_bom["metadata"]["component"]["version"], "9.8.7");
     assert_eq!(
@@ -1483,6 +1486,7 @@ fn sbom_supports_cli_and_env_overrides_for_metadata_component() {
     );
 
     let cli_bom: Value = serde_json::from_slice(&cli_out.stdout).unwrap();
+    assert_valid_cyclonedx_1_7(&cli_bom);
     assert_eq!(
         cli_bom["metadata"]["component"]["bom-ref"],
         "mise-toolchain"
