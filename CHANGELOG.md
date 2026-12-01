@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.4.0](https://github.com/WJ44/trivy-plugin-mise/compare/v1.3.0...v1.4.0) (2026-12-01)
+
+
+### Features
+
+* **component:** split CycloneDX group/name, set scope, and hash externalRefs ([09cb2a2](https://github.com/WJ44/trivy-plugin-mise/commit/09cb2a275013ce3ef4c20b9f52d5f1a2c0505df5)), closes [#45](https://github.com/WJ44/trivy-plugin-mise/issues/45)
+* **component:** split group/name coordinates, set scope, and hash externalRefs ([#50](https://github.com/WJ44/trivy-plugin-mise/issues/50)) ([09cb2a2](https://github.com/WJ44/trivy-plugin-mise/commit/09cb2a275013ce3ef4c20b9f52d5f1a2c0505df5))
+* **sbom:** emit compositions and align formulation dependency roots ([#54](https://github.com/WJ44/trivy-plugin-mise/issues/54)) ([91e77e3](https://github.com/WJ44/trivy-plugin-mise/commit/91e77e372c766d5466976a05b599cf89356b475c))
+* **sbom:** enrich metadata component, tools, and lifecycles ([#51](https://github.com/WJ44/trivy-plugin-mise/issues/51)) ([45cdc66](https://github.com/WJ44/trivy-plugin-mise/commit/45cdc66063231d1adba8b42a543116fa4e85c0c1)), closes [#47](https://github.com/WJ44/trivy-plugin-mise/issues/47)
+
 ## [1.3.0](https://github.com/WJ44/trivy-plugin-mise/compare/v1.2.0...v1.3.0) (2026-11-25)
 
 
