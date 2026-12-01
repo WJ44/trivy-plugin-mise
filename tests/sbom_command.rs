@@ -171,7 +171,7 @@ fn sbom_formulation_mode_on_repo_with_app_lockfile_and_mise_lock() {
         formula_components.len()
     );
 
-    // Verify lefthook has platform hash and mise:* properties.
+    // Verify lefthook has group/name, scope, platform hash, externalReferences hashes, and mise:* properties.
     let lefthook = formula_components
         .iter()
         .find(|c| {
@@ -180,9 +180,19 @@ fn sbom_formulation_mode_on_repo_with_app_lockfile_and_mise_lock() {
                 .is_some_and(|p| p.starts_with("pkg:github/evilmartians/lefthook@2.2.4"))
         })
         .expect("lefthook component present");
+    assert_eq!(lefthook["group"], "evilmartians");
+    assert_eq!(lefthook["name"], "lefthook");
+    assert_eq!(lefthook["scope"], "excluded");
     assert!(
         !lefthook["hashes"].as_array().unwrap().is_empty(),
         "expected platform hashes on lefthook when --platform linux-x64 is set"
+    );
+    assert!(
+        !lefthook["externalReferences"][0]["hashes"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "expected distribution externalReferences[].hashes[] on lefthook"
     );
     assert!(
         lefthook["properties"]
@@ -191,6 +201,14 @@ fn sbom_formulation_mode_on_repo_with_app_lockfile_and_mise_lock() {
             .iter()
             .any(|p| p["name"] == "mise:tool" && p["value"] == "lefthook")
     );
+
+    let commitlint = formula_components
+        .iter()
+        .find(|c| c.get("purl").and_then(Value::as_str) == Some("pkg:npm/%40commitlint/cli@21.2.4"))
+        .expect("@commitlint/cli component present");
+    assert_eq!(commitlint["group"], "@commitlint");
+    assert_eq!(commitlint["name"], "cli");
+    assert_eq!(commitlint["scope"], "excluded");
 
     // Ensure unique bom-refs across formulation components.
     let bom_refs: Vec<&str> = formula_components
@@ -438,6 +456,33 @@ fn sbom_components_mode_emits_valid_cyclonedx_accepted_by_trivy_sbom() {
         "standalone toolchain SBOM should not include shipped Cargo dependencies"
     );
 
+    // Without --platform, multi-platform distribution externalReferences still carry hashes.
+    let lefthook = components
+        .iter()
+        .find(|c| {
+            c.get("purl")
+                .and_then(Value::as_str)
+                .is_some_and(|p| p.starts_with("pkg:github/evilmartians/lefthook@2.2.4"))
+        })
+        .expect("lefthook in components mode");
+    assert_eq!(lefthook["group"], "evilmartians");
+    assert_eq!(lefthook["name"], "lefthook");
+    assert_eq!(lefthook["scope"], "excluded");
+    assert!(lefthook.get("hashes").is_none());
+    let ext_refs = lefthook["externalReferences"]
+        .as_array()
+        .expect("lefthook externalReferences");
+    assert!(ext_refs.len() > 1);
+    assert!(
+        ext_refs.iter().all(|r| {
+            r["type"] == "distribution"
+                && r["hashes"]
+                    .as_array()
+                    .is_some_and(|h| !h.is_empty() && h[0]["alg"] == "SHA-256")
+        }),
+        "expected SHA-256 hashes on all multi-platform distribution externalReferences"
+    );
+
     let dependencies = bom["dependencies"].as_array().unwrap();
     assert!(
         dependencies.len() > 1,
@@ -610,7 +655,38 @@ fn sbom_discovers_this_repository_layered_config_mise_and_root_layout() {
         formula_purls.contains("pkg:generic/rust@1.100.0"),
         "expected rust from root mise.lock in formulation[]"
     );
+    let rust = formula_components
+        .iter()
+        .find(|c| c.get("purl").and_then(Value::as_str) == Some("pkg:generic/rust@1.100.0"))
+        .expect("rust component");
+    assert!(rust.get("group").is_none());
+    assert_eq!(rust["name"], "rust");
+    assert_eq!(rust["scope"], "excluded");
+
     // Tools from `.config/mise/conf.d/harness.toml` + `.config/mise/mise.lock`.
+    let rumdl = formula_components
+        .iter()
+        .find(|c| {
+            c.get("purl")
+                .and_then(Value::as_str)
+                .is_some_and(|p| p.starts_with("pkg:github/rvben/rumdl@"))
+        })
+        .expect("rumdl component");
+    assert_eq!(rumdl["group"], "rvben");
+    assert_eq!(rumdl["name"], "rumdl");
+    assert_eq!(rumdl["scope"], "excluded");
+
+    let plugin = formula_components
+        .iter()
+        .find(|c| {
+            c.get("purl")
+                .and_then(Value::as_str)
+                .is_some_and(|p| p.starts_with("pkg:github/wj44/trivy-plugin-mise@"))
+        })
+        .expect("trivy-plugin-mise component");
+    assert_eq!(plugin["group"], "WJ44");
+    assert_eq!(plugin["name"], "trivy-plugin-mise");
+    assert_eq!(plugin["scope"], "excluded");
     assert!(
         formula_purls
             .iter()

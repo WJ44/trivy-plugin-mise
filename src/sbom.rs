@@ -525,15 +525,17 @@ fn utc_now_rfc3339() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::component::{CycloneDxHash, CycloneDxProperty};
+    use crate::component::{CycloneDxHash, CycloneDxProperty, CycloneDxScope};
 
     #[test]
     fn merge_deduplicates_mise_tool_with_sidecar_package_and_remaps_deps() {
         let mise_components = vec![CycloneDxComponent {
             bom_ref: "pkg:npm/%40commitlint/cli@21.2.4".to_string(),
             component_type: "application".to_string(),
-            name: "@commitlint/cli".to_string(),
+            group: Some("@commitlint".to_string()),
+            name: "cli".to_string(),
             version: "21.2.4".to_string(),
+            scope: Some(CycloneDxScope::Excluded),
             purl: "pkg:npm/%40commitlint/cli@21.2.4".to_string(),
             hashes: vec![CycloneDxHash {
                 alg: "SHA-256".to_string(),
@@ -593,8 +595,10 @@ mod tests {
         let mise_components = vec![CycloneDxComponent {
             bom_ref: "pkg:npm/%40commitlint/cli@21.2.4".to_string(),
             component_type: "application".to_string(),
-            name: "@commitlint/cli".to_string(),
+            group: Some("@commitlint".to_string()),
+            name: "cli".to_string(),
             version: "21.2.4".to_string(),
+            scope: Some(CycloneDxScope::Excluded),
             purl: "pkg:npm/%40commitlint/cli@21.2.4".to_string(),
             hashes: Vec::new(),
             external_references: Vec::new(),
