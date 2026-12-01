@@ -1,15 +1,72 @@
 use std::collections::HashSet;
+use std::error::Error;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
-use serde_json::Value;
+use jsonschema::{Draft, Retrieve, Uri, Validator};
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 // Serialize Trivy-invoking tests so concurrent threads do not race to download
 // or lock the shared Trivy cache on fresh CI runners.
 static TRIVY_LOCK: Mutex<()> = Mutex::new(());
+static CYCLONEDX_1_7_VALIDATOR: OnceLock<Validator> = OnceLock::new();
+
+struct VendoredCycloneDxRetriever;
+
+impl Retrieve for VendoredCycloneDxRetriever {
+    fn retrieve(&self, uri: &Uri<String>) -> Result<Value, Box<dyn Error + Send + Sync>> {
+        let raw = match uri.as_str() {
+            "http://cyclonedx.org/schema/bom-1.7.schema.json" => {
+                include_str!("fixtures/cyclonedx/bom-1.7.schema.json")
+            }
+            "http://cyclonedx.org/schema/cryptography-defs.schema.json" => {
+                include_str!("fixtures/cyclonedx/cryptography-defs.schema.json")
+            }
+            "http://cyclonedx.org/schema/jsf-0.82.schema.json" => {
+                include_str!("fixtures/cyclonedx/jsf-0.82.schema.json")
+            }
+            "http://cyclonedx.org/schema/spdx.schema.json" => {
+                include_str!("fixtures/cyclonedx/spdx.schema.json")
+            }
+            other => {
+                return Err(format!("unexpected external schema URI: {other}").into());
+            }
+        };
+        Ok(serde_json::from_str(raw)?)
+    }
+}
+
+fn cyclonedx_1_7_validator() -> &'static Validator {
+    CYCLONEDX_1_7_VALIDATOR.get_or_init(|| {
+        let schema: Value =
+            serde_json::from_str(include_str!("fixtures/cyclonedx/bom-1.7.schema.json"))
+                .expect("vendored bom-1.7.schema.json should be valid JSON");
+        jsonschema::options()
+            .with_draft(Draft::Draft7)
+            .with_retriever(VendoredCycloneDxRetriever)
+            .should_validate_formats(true)
+            .build(&schema)
+            .expect("vendored CycloneDX 1.7 schema should compile offline")
+    })
+}
+
+fn validate_cyclonedx_1_7(bom: &Value) -> Result<(), String> {
+    let errors = cyclonedx_1_7_validator().iter_errors(bom).into_errors();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.to_string())
+    }
+}
+
+fn assert_valid_cyclonedx_1_7(bom: &Value) {
+    if let Err(err) = validate_cyclonedx_1_7(bom) {
+        panic!("BOM failed CycloneDX 1.7 schema validation:\n{err}");
+    }
+}
 
 fn lock_trivy() -> MutexGuard<'static, ()> {
     TRIVY_LOCK
@@ -98,6 +155,7 @@ fn sbom_formulation_mode_on_repo_with_app_lockfile_and_mise_lock() {
 
     let raw = fs::read_to_string(&output_path).unwrap();
     let bom: Value = serde_json::from_str(&raw).unwrap();
+    assert_valid_cyclonedx_1_7(&bom);
 
     assert_eq!(
         bom["$schema"],
@@ -388,6 +446,7 @@ fn sbom_formulation_mode_on_mise_only_repo_has_empty_components_and_populated_fo
     );
 
     let bom: Value = serde_json::from_str(&fs::read_to_string(&output_path).unwrap()).unwrap();
+    assert_valid_cyclonedx_1_7(&bom);
     assert_eq!(bom["bomFormat"], "CycloneDX");
     assert_eq!(bom["specVersion"], "1.7");
 
@@ -532,6 +591,7 @@ fn sbom_components_mode_emits_valid_cyclonedx_accepted_by_trivy_sbom() {
     );
 
     let bom: Value = serde_json::from_str(&fs::read_to_string(&output_path).unwrap()).unwrap();
+    assert_valid_cyclonedx_1_7(&bom);
     assert_eq!(bom["bomFormat"], "CycloneDX");
     assert_eq!(bom["specVersion"], "1.7");
     assert!(bom.get("formulation").is_none());
@@ -672,6 +732,7 @@ fn sbom_succeeds_on_v4_lockfile_with_provenance_and_sidecars() {
     );
 
     let bom: Value = serde_json::from_str(&fs::read_to_string(&formulation_out).unwrap()).unwrap();
+    assert_valid_cyclonedx_1_7(&bom);
     let formula_components = bom["formulation"][0]["components"]
         .as_array()
         .expect("formulation[0].components should be populated");
@@ -722,6 +783,7 @@ fn sbom_succeeds_on_v4_lockfile_with_provenance_and_sidecars() {
 
     let comp_bom: Value =
         serde_json::from_str(&fs::read_to_string(&components_out).unwrap()).unwrap();
+    assert_valid_cyclonedx_1_7(&comp_bom);
     let comp_purls = collect_purls(comp_bom["components"].as_array().unwrap());
     assert!(comp_purls.contains("pkg:npm/%40sigstore/bundle@3.1.0"));
     assert!(comp_purls.contains("pkg:npm/prettier@3.10.1"));
@@ -767,6 +829,7 @@ fn sbom_discovers_this_repository_layered_config_mise_and_root_layout() {
     );
 
     let bom: Value = serde_json::from_str(&fs::read_to_string(&output_path).unwrap()).unwrap();
+    assert_valid_cyclonedx_1_7(&bom);
     let top_purls = collect_purls(bom["components"].as_array().unwrap());
     assert!(
         top_purls.iter().any(|p| p.starts_with("pkg:cargo/clap@")),
@@ -897,6 +960,7 @@ fn sbom_filters_stale_lockfile_tools_and_excludes_their_sidecars_with_stderr_war
     );
 
     let bom: Value = serde_json::from_str(&fs::read_to_string(&output_path).unwrap()).unwrap();
+    assert_valid_cyclonedx_1_7(&bom);
     let purls = collect_purls(bom["components"].as_array().unwrap());
 
     assert!(purls.contains("pkg:npm/prettier@3.10.1"));
@@ -959,6 +1023,7 @@ fn sbom_include_local_and_repeatable_custom_mise_config_and_lock_flags() {
         .expect("run sbom without --include-local");
     assert!(default_out.status.success());
     let default_bom: Value = serde_json::from_slice(&default_out.stdout).unwrap();
+    assert_valid_cyclonedx_1_7(&default_bom);
     let default_purls = collect_purls(default_bom["components"].as_array().unwrap());
     assert!(default_purls.contains("pkg:github/mvdan/sh@3.14.1"));
     assert!(!default_purls.contains("pkg:github/burntsushi/ripgrep@16.0.0"));
@@ -971,6 +1036,7 @@ fn sbom_include_local_and_repeatable_custom_mise_config_and_lock_flags() {
         .expect("run sbom with --include-local");
     assert!(local_out.status.success());
     let local_bom: Value = serde_json::from_slice(&local_out.stdout).unwrap();
+    assert_valid_cyclonedx_1_7(&local_bom);
     let local_purls = collect_purls(local_bom["components"].as_array().unwrap());
     assert!(local_purls.contains("pkg:github/mvdan/sh@3.14.1"));
     assert!(local_purls.contains("pkg:github/burntsushi/ripgrep@16.0.0"));
@@ -1026,6 +1092,7 @@ fn sbom_include_local_and_repeatable_custom_mise_config_and_lock_flags() {
         "expected stale warning from custom/base.lock:\n{custom_stderr}"
     );
     let custom_bom: Value = serde_json::from_slice(&custom_out.stdout).unwrap();
+    assert_valid_cyclonedx_1_7(&custom_bom);
     let custom_purls = collect_purls(custom_bom["components"].as_array().unwrap());
     assert!(custom_purls.contains("pkg:github/tombi-toml/tombi@1.11.3"));
     assert!(custom_purls.contains("pkg:github/mikefarah/yq@4.54.3"));
@@ -1090,6 +1157,7 @@ backend = "npm:prettier"
         String::from_utf8_lossy(&cwd_rel_out.stderr)
     );
     let cwd_bom: Value = serde_json::from_slice(&cwd_rel_out.stdout).unwrap();
+    assert_valid_cyclonedx_1_7(&cwd_bom);
     let cwd_purls = collect_purls(cwd_bom["components"].as_array().unwrap());
     assert!(cwd_purls.contains("pkg:npm/prettier@3.10.1"));
 
@@ -1129,8 +1197,220 @@ backend = "npm:prettier"
         String::from_utf8_lossy(&ext_out.stderr)
     );
     let ext_bom: Value = serde_json::from_slice(&ext_out.stdout).unwrap();
+    assert_valid_cyclonedx_1_7(&ext_bom);
     let ext_purls = collect_purls(ext_bom["components"].as_array().unwrap());
     assert!(ext_purls.contains("pkg:npm/prettier@3.10.1"));
+}
+
+#[test]
+fn sbom_empty_repository_emits_valid_cyclonedx_1_7_in_both_modes() {
+    let _guard = lock_trivy();
+    let tmp = TempDir::new().expect("create temp empty repo");
+
+    // Default formulation mode on a completely empty directory.
+    let form_out = bin()
+        .args(["sbom"])
+        .arg(tmp.path())
+        .output()
+        .expect("run sbom formulation mode on empty repo");
+    assert!(
+        form_out.status.success(),
+        "sbom formulation mode failed on empty repo: {}",
+        String::from_utf8_lossy(&form_out.stderr)
+    );
+    let form_bom: Value = serde_json::from_slice(&form_out.stdout).unwrap();
+    assert_valid_cyclonedx_1_7(&form_bom);
+    assert_eq!(
+        form_bom["$schema"],
+        "http://cyclonedx.org/schema/bom-1.7.schema.json"
+    );
+    assert_eq!(form_bom["specVersion"], "1.7");
+    assert!(form_bom["components"].as_array().unwrap().is_empty());
+    assert!(form_bom.get("formulation").is_none());
+
+    // Standalone components mode on a completely empty directory.
+    let comp_out = bin()
+        .args(["sbom", "--mode", "components"])
+        .arg(tmp.path())
+        .output()
+        .expect("run sbom components mode on empty repo");
+    assert!(
+        comp_out.status.success(),
+        "sbom components mode failed on empty repo: {}",
+        String::from_utf8_lossy(&comp_out.stderr)
+    );
+    let comp_bom: Value = serde_json::from_slice(&comp_out.stdout).unwrap();
+    assert_valid_cyclonedx_1_7(&comp_bom);
+    assert_eq!(
+        comp_bom["$schema"],
+        "http://cyclonedx.org/schema/bom-1.7.schema.json"
+    );
+    assert_eq!(comp_bom["specVersion"], "1.7");
+    assert!(comp_bom["components"].as_array().unwrap().is_empty());
+    assert!(comp_bom.get("formulation").is_none());
+}
+
+#[test]
+fn sbom_components_mode_platform_filtering_emits_valid_cyclonedx_1_7() {
+    let _guard = lock_trivy();
+    let tmp = TempDir::new().expect("create temp dir");
+    let project_dir = tmp.path().join("project");
+    fs::create_dir_all(&project_dir).unwrap();
+    copy_harness_mise_lock_as_root(&project_dir);
+
+    for platform in ["linux-x64", "macos-arm64", "windows-x64", "freebsd-x64"] {
+        let out = bin()
+            .args(["sbom", "--mode", "components", "--platform", platform])
+            .arg(&project_dir)
+            .output()
+            .expect("run sbom --mode components --platform");
+        assert!(
+            out.status.success(),
+            "sbom --mode components --platform {platform} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let bom: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_valid_cyclonedx_1_7(&bom);
+        assert_eq!(bom["specVersion"], "1.7");
+
+        let lefthook = bom["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| {
+                c.get("purl")
+                    .and_then(Value::as_str)
+                    .is_some_and(|p| p.starts_with("pkg:github/evilmartians/lefthook@"))
+            })
+            .expect("lefthook should remain present across platforms");
+
+        if platform == "freebsd-x64" {
+            assert!(
+                lefthook.get("hashes").is_none(),
+                "unmatched platform should omit platform hashes cleanly"
+            );
+        } else {
+            assert!(
+                lefthook["hashes"].as_array().is_some_and(|h| !h.is_empty()),
+                "matched platform {platform} should include platform hashes"
+            );
+        }
+    }
+}
+
+#[test]
+fn cyclonedx_1_7_schema_validator_rejects_invalid_bom_structures() {
+    let minimal_valid = json!({
+        "$schema": "http://cyclonedx.org/schema/bom-1.7.schema.json",
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.7",
+        "serialNumber": "urn:uuid:3e671687-395b-41f5-a30f-a58921a69b79",
+        "version": 1,
+        "metadata": {
+            "timestamp": "2026-12-01T00:00:00Z",
+            "component": {
+                "bom-ref": "app-root",
+                "type": "application",
+                "name": "example-app"
+            }
+        },
+        "components": [],
+        "dependencies": [
+            { "ref": "app-root", "dependsOn": [] }
+        ]
+    });
+    assert!(
+        validate_cyclonedx_1_7(&minimal_valid).is_ok(),
+        "minimal CycloneDX 1.7 BOM should validate"
+    );
+
+    let invalid_cases: [(&str, Value); 8] = [
+        (
+            "missing required specVersion",
+            json!({ "bomFormat": "CycloneDX" }),
+        ),
+        (
+            "wrong bomFormat enum",
+            json!({ "bomFormat": "SPDX", "specVersion": "1.7" }),
+        ),
+        (
+            "unexpected top-level property",
+            json!({
+                "bomFormat": "CycloneDX",
+                "specVersion": "1.7",
+                "unexpectedField": true
+            }),
+        ),
+        (
+            "malformed serialNumber",
+            json!({
+                "bomFormat": "CycloneDX",
+                "specVersion": "1.7",
+                "serialNumber": "not-a-uuid-urn"
+            }),
+        ),
+        (
+            "invalid component type enum",
+            json!({
+                "bomFormat": "CycloneDX",
+                "specVersion": "1.7",
+                "components": [
+                    { "type": "invalid-type", "name": "foo" }
+                ]
+            }),
+        ),
+        (
+            "invalid hash algorithm enum",
+            json!({
+                "bomFormat": "CycloneDX",
+                "specVersion": "1.7",
+                "components": [
+                    {
+                        "type": "library",
+                        "name": "foo",
+                        "hashes": [{ "alg": "NOT-A-HASH", "content": "deadbeef" }]
+                    }
+                ]
+            }),
+        ),
+        (
+            "invalid formulation workflow taskTypes enum",
+            json!({
+                "bomFormat": "CycloneDX",
+                "specVersion": "1.7",
+                "formulation": [
+                    {
+                        "bom-ref": "mise-toolchain",
+                        "workflows": [
+                            {
+                                "bom-ref": "workflow:mise-toolchain",
+                                "uid": "mise-toolchain",
+                                "taskTypes": ["not-a-task-type"]
+                            }
+                        ]
+                    }
+                ]
+            }),
+        ),
+        (
+            "invalid metadata timestamp format",
+            json!({
+                "bomFormat": "CycloneDX",
+                "specVersion": "1.7",
+                "metadata": {
+                    "timestamp": "not-an-rfc3339-timestamp"
+                }
+            }),
+        ),
+    ];
+
+    for (label, invalid_bom) in invalid_cases {
+        let result = validate_cyclonedx_1_7(&invalid_bom);
+        assert!(
+            result.is_err(),
+            "expected invalid BOM case `{label}` to fail CycloneDX 1.7 schema validation"
+        );
+    }
 }
 
 #[test]
@@ -1181,6 +1461,7 @@ fn sbom_enriches_metadata_from_git_and_manifest_in_formulation_and_components_mo
     );
 
     let form_bom: Value = serde_json::from_slice(&formulation_out.stdout).unwrap();
+    assert_valid_cyclonedx_1_7(&form_bom);
     assert_eq!(form_bom["metadata"]["component"]["name"], "sample-harness");
     assert_eq!(form_bom["metadata"]["component"]["version"], "2.3.4");
     assert_eq!(
@@ -1217,6 +1498,7 @@ fn sbom_enriches_metadata_from_git_and_manifest_in_formulation_and_components_mo
     assert!(comp_out.status.success());
 
     let comp_bom: Value = serde_json::from_slice(&comp_out.stdout).unwrap();
+    assert_valid_cyclonedx_1_7(&comp_bom);
     assert_eq!(
         comp_bom["metadata"]["component"]["bom-ref"],
         "mise-toolchain"
@@ -1276,6 +1558,7 @@ fn sbom_supports_cli_and_env_overrides_for_metadata_component() {
     );
 
     let env_bom: Value = serde_json::from_str(&fs::read_to_string(&env_path).unwrap()).unwrap();
+    assert_valid_cyclonedx_1_7(&env_bom);
     assert_eq!(env_bom["metadata"]["component"]["name"], "env-product");
     assert_eq!(env_bom["metadata"]["component"]["version"], "9.8.7");
     assert_eq!(
@@ -1335,6 +1618,7 @@ fn sbom_supports_cli_and_env_overrides_for_metadata_component() {
     );
 
     let cli_bom: Value = serde_json::from_slice(&cli_out.stdout).unwrap();
+    assert_valid_cyclonedx_1_7(&cli_bom);
     assert_eq!(
         cli_bom["metadata"]["component"]["bom-ref"],
         "mise-toolchain"
