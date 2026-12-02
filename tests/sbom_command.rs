@@ -9,6 +9,8 @@ use jsonschema::{Draft, Retrieve, Uri, Validator};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+mod common;
+
 // Serialize Trivy-invoking tests so concurrent threads do not race to download
 // or lock the shared Trivy cache on fresh CI runners.
 static TRIVY_LOCK: Mutex<()> = Mutex::new(());
@@ -212,15 +214,15 @@ fn sbom_formulation_mode_on_repo_with_app_lockfile_and_mise_lock() {
     assert!(
         formula_purls
             .iter()
-            .any(|p| p.starts_with("pkg:github/evilmartians/lefthook@2.2.4")),
+            .any(|p| p.starts_with(common::lefthook_purl_prefix())),
         "expected lefthook from mise.lock in formulation[]"
     );
     assert!(
-        formula_purls.contains("pkg:npm/prettier@3.10.1"),
+        formula_purls.contains(common::prettier_purl()),
         "expected prettier in formulation[]"
     );
     assert!(
-        formula_purls.contains("pkg:npm/%40commitlint/cli@21.2.4"),
+        formula_purls.contains(common::commitlint_purl()),
         "expected @commitlint/cli in formulation[]"
     );
     assert!(
@@ -235,7 +237,7 @@ fn sbom_formulation_mode_on_repo_with_app_lockfile_and_mise_lock() {
         .find(|c| {
             c.get("purl")
                 .and_then(Value::as_str)
-                .is_some_and(|p| p.starts_with("pkg:github/evilmartians/lefthook@2.2.4"))
+                .is_some_and(|p| p.starts_with(common::lefthook_purl_prefix()))
         })
         .expect("lefthook component present");
     assert_eq!(lefthook["group"], "evilmartians");
@@ -262,7 +264,7 @@ fn sbom_formulation_mode_on_repo_with_app_lockfile_and_mise_lock() {
 
     let commitlint = formula_components
         .iter()
-        .find(|c| c.get("purl").and_then(Value::as_str) == Some("pkg:npm/%40commitlint/cli@21.2.4"))
+        .find(|c| c.get("purl").and_then(Value::as_str) == Some(common::commitlint_purl()))
         .expect("@commitlint/cli component present");
     assert_eq!(commitlint["group"], "@commitlint");
     assert_eq!(commitlint["name"], "cli");
@@ -308,12 +310,12 @@ fn sbom_formulation_mode_on_repo_with_app_lockfile_and_mise_lock() {
         .iter()
         .filter_map(|r| r.get("ref").and_then(Value::as_str))
         .collect();
-    assert!(workflow_resource_refs.contains(&"pkg:npm/prettier@3.10.1"));
-    assert!(workflow_resource_refs.contains(&"pkg:npm/%40commitlint/cli@21.2.4"));
+    assert!(workflow_resource_refs.contains(&common::prettier_purl()));
+    assert!(workflow_resource_refs.contains(&common::commitlint_purl()));
     assert!(
         workflow_resource_refs
             .iter()
-            .any(|r| r.starts_with("pkg:github/evilmartians/lefthook@2.2.4")),
+            .any(|r| r.starts_with(common::lefthook_purl_prefix())),
         "workflow resourceReferences should include lefthook"
     );
 
@@ -356,7 +358,7 @@ fn sbom_formulation_mode_on_repo_with_app_lockfile_and_mise_lock() {
 
     let prettier_dep = dependencies
         .iter()
-        .find(|d| d.get("ref").and_then(Value::as_str) == Some("pkg:npm/prettier@3.10.1"))
+        .find(|d| d.get("ref").and_then(Value::as_str) == Some(common::prettier_purl()))
         .expect("analyzed dependency-free tool prettier should have a dependencies[] entry");
     assert!(
         prettier_dep["dependsOn"].as_array().unwrap().is_empty(),
@@ -365,7 +367,7 @@ fn sbom_formulation_mode_on_repo_with_app_lockfile_and_mise_lock() {
 
     let commitlint_dep = dependencies
         .iter()
-        .find(|d| d.get("ref").and_then(Value::as_str) == Some("pkg:npm/%40commitlint/cli@21.2.4"))
+        .find(|d| d.get("ref").and_then(Value::as_str) == Some(common::commitlint_purl()))
         .expect("expected transitive dependency entry for @commitlint/cli");
     assert!(
         !commitlint_dep["dependsOn"].as_array().unwrap().is_empty(),
@@ -388,11 +390,11 @@ fn sbom_formulation_mode_on_repo_with_app_lockfile_and_mise_lock() {
     assert!(
         unknown_deps
             .iter()
-            .any(|r| r.starts_with("pkg:github/evilmartians/lefthook@2.2.4")),
+            .any(|r| r.starts_with(common::lefthook_purl_prefix())),
         "opaque binary lefthook should be declared under compositions[unknown]"
     );
     assert!(
-        !unknown_deps.contains(&"pkg:npm/prettier@3.10.1"),
+        !unknown_deps.contains(&common::prettier_purl()),
         "analyzed prettier must not appear under compositions[unknown]"
     );
 
@@ -406,8 +408,8 @@ fn sbom_formulation_mode_on_repo_with_app_lockfile_and_mise_lock() {
         .iter()
         .filter_map(Value::as_str)
         .collect();
-    assert!(complete_deps.contains(&"pkg:npm/prettier@3.10.1"));
-    assert!(complete_deps.contains(&"pkg:npm/%40commitlint/cli@21.2.4"));
+    assert!(complete_deps.contains(&common::prettier_purl()));
+    assert!(complete_deps.contains(&common::commitlint_purl()));
 
     // Formulation output must be accepted by `trivy sbom` without regressions.
     let trivy_out = Command::new("trivy")
@@ -502,7 +504,7 @@ fn sbom_formulation_mode_on_mise_only_repo_has_empty_components_and_populated_fo
         .iter()
         .filter_map(|r| r.get("ref").and_then(Value::as_str))
         .collect();
-    assert!(workflow_resource_refs.contains(&"pkg:npm/%40commitlint/cli@21.2.4"));
+    assert!(workflow_resource_refs.contains(&common::commitlint_purl()));
 
     let repo_root_dep = dependencies
         .iter()
@@ -522,8 +524,7 @@ fn sbom_formulation_mode_on_mise_only_repo_has_empty_components_and_populated_fo
     assert!(
         dependencies
             .iter()
-            .any(|d| d.get("ref").and_then(Value::as_str)
-                == Some("pkg:npm/%40commitlint/cli@21.2.4")),
+            .any(|d| d.get("ref").and_then(Value::as_str) == Some(common::commitlint_purl())),
         "expected @commitlint/cli graph root in dependencies[]"
     );
     let compositions = bom["compositions"]
@@ -598,8 +599,8 @@ fn sbom_components_mode_emits_valid_cyclonedx_accepted_by_trivy_sbom() {
 
     let components = bom["components"].as_array().unwrap();
     let purls = collect_purls(components);
-    assert!(purls.contains("pkg:npm/prettier@3.10.1"));
-    assert!(purls.contains("pkg:npm/%40commitlint/cli@21.2.4"));
+    assert!(purls.contains(common::prettier_purl()));
+    assert!(purls.contains(common::commitlint_purl()));
     assert!(
         !purls.iter().any(|p| p.starts_with("pkg:cargo/clap@")),
         "standalone toolchain SBOM should not include shipped Cargo dependencies"
@@ -611,7 +612,7 @@ fn sbom_components_mode_emits_valid_cyclonedx_accepted_by_trivy_sbom() {
         .find(|c| {
             c.get("purl")
                 .and_then(Value::as_str)
-                .is_some_and(|p| p.starts_with("pkg:github/evilmartians/lefthook@2.2.4"))
+                .is_some_and(|p| p.starts_with(common::lefthook_purl_prefix()))
         })
         .expect("lefthook in components mode");
     assert_eq!(lefthook["group"], "evilmartians");
@@ -647,11 +648,11 @@ fn sbom_components_mode_emits_valid_cyclonedx_accepted_by_trivy_sbom() {
         .iter()
         .filter_map(Value::as_str)
         .collect();
-    assert!(root_depends_on.contains(&"pkg:npm/prettier@3.10.1"));
+    assert!(root_depends_on.contains(&common::prettier_purl()));
     assert!(
         root_depends_on
             .iter()
-            .any(|r| r.starts_with("pkg:github/evilmartians/lefthook@2.2.4"))
+            .any(|r| r.starts_with(common::lefthook_purl_prefix()))
     );
     assert!(
         !dependencies.iter().any(|d| {
@@ -663,7 +664,7 @@ fn sbom_components_mode_emits_valid_cyclonedx_accepted_by_trivy_sbom() {
     );
     let prettier_dep = dependencies
         .iter()
-        .find(|d| d.get("ref").and_then(Value::as_str) == Some("pkg:npm/prettier@3.10.1"))
+        .find(|d| d.get("ref").and_then(Value::as_str) == Some(common::prettier_purl()))
         .expect("analyzed prettier leaf should appear in components mode dependencies[]");
     assert!(prettier_dep["dependsOn"].as_array().unwrap().is_empty());
 
@@ -786,7 +787,7 @@ fn sbom_succeeds_on_v4_lockfile_with_provenance_and_sidecars() {
     assert_valid_cyclonedx_1_7(&comp_bom);
     let comp_purls = collect_purls(comp_bom["components"].as_array().unwrap());
     assert!(comp_purls.contains("pkg:npm/%40sigstore/bundle@3.1.0"));
-    assert!(comp_purls.contains("pkg:npm/prettier@3.10.1"));
+    assert!(comp_purls.contains(common::prettier_purl()));
 
     let trivy_components = Command::new("trivy")
         .args(["sbom", "--quiet", components_out.to_str().unwrap()])
@@ -912,12 +913,12 @@ fn sbom_discovers_this_repository_layered_config_mise_and_root_layout() {
 
     // Tool from root `mise.toml` + `mise.lock`.
     assert!(
-        formula_purls.contains("pkg:generic/rust@1.100.1"),
+        formula_purls.contains(common::rust_purl()),
         "expected rust from root mise.lock in formulation[]"
     );
     let rust = formula_components
         .iter()
-        .find(|c| c.get("purl").and_then(Value::as_str) == Some("pkg:generic/rust@1.100.1"))
+        .find(|c| c.get("purl").and_then(Value::as_str) == Some(common::rust_purl()))
         .expect("rust component");
     assert!(rust.get("group").is_none());
     assert_eq!(rust["name"], "rust");
@@ -950,15 +951,15 @@ fn sbom_discovers_this_repository_layered_config_mise_and_root_layout() {
     assert!(
         formula_purls
             .iter()
-            .any(|p| p.starts_with("pkg:github/evilmartians/lefthook@2.2.4")),
+            .any(|p| p.starts_with(common::lefthook_purl_prefix())),
         "expected lefthook from .config/mise/mise.lock in formulation[]"
     );
     assert!(
-        formula_purls.contains("pkg:npm/prettier@3.10.1"),
+        formula_purls.contains(common::prettier_purl()),
         "expected prettier from .config/mise/mise.lock in formulation[]"
     );
     assert!(
-        formula_purls.contains("pkg:npm/%40commitlint/cli@21.2.4"),
+        formula_purls.contains(common::commitlint_purl()),
         "expected @commitlint/cli from .config/mise/mise.lock in formulation[]"
     );
     // Transitive sidecar dependencies from `.config/mise/locks/`.
@@ -991,7 +992,11 @@ fn sbom_filters_stale_lockfile_tools_and_excludes_their_sidecars_with_stderr_war
     // Declare ONLY `npm:prettier` and `lefthook` in `mise.toml` so `npm:@commitlint/cli` and others are stale.
     fs::write(
         project_dir.join("mise.toml"),
-        "[tools]\n\"npm:prettier\" = \"3.10.1\"\nlefthook = \"2.2.4\"\n",
+        format!(
+            "[tools]\n\"npm:prettier\" = \"{}\"\nlefthook = \"{}\"\n",
+            common::prettier_version(),
+            common::lefthook_version()
+        ),
     )
     .unwrap();
 
@@ -1028,14 +1033,14 @@ fn sbom_filters_stale_lockfile_tools_and_excludes_their_sidecars_with_stderr_war
     assert_valid_cyclonedx_1_7(&bom);
     let purls = collect_purls(bom["components"].as_array().unwrap());
 
-    assert!(purls.contains("pkg:npm/prettier@3.10.1"));
+    assert!(purls.contains(common::prettier_purl()));
     assert!(
         purls
             .iter()
-            .any(|p| p.starts_with("pkg:github/evilmartians/lefthook@2.2.4"))
+            .any(|p| p.starts_with(common::lefthook_purl_prefix()))
     );
     assert!(
-        !purls.contains("pkg:npm/%40commitlint/cli@21.2.4"),
+        !purls.contains(common::commitlint_purl()),
         "stale @commitlint/cli must be omitted from SBOM"
     );
     assert!(
@@ -1194,13 +1199,16 @@ fn sbom_handles_bare_cwd_relative_and_external_mise_lock_with_sidecars() {
     );
     fs::write(
         external_dir.join("custom.lock"),
-        r#"lockfile_version = 3
+        format!(
+            r#"lockfile_version = 3
 
 [[tools."npm:prettier"]]
-version = "3.10.1"
-aube = { path = "locks/npm-prettier/3.10.1" }
+version = "{v}"
+aube = {{ path = "locks/npm-prettier/{v}" }}
 backend = "npm:prettier"
 "#,
+            v = common::prettier_version()
+        ),
     )
     .unwrap();
 
@@ -1224,10 +1232,10 @@ backend = "npm:prettier"
     let cwd_bom: Value = serde_json::from_slice(&cwd_rel_out.stdout).unwrap();
     assert_valid_cyclonedx_1_7(&cwd_bom);
     let cwd_purls = collect_purls(cwd_bom["components"].as_array().unwrap());
-    assert!(cwd_purls.contains("pkg:npm/prettier@3.10.1"));
+    assert!(cwd_purls.contains(common::prettier_purl()));
 
     // Case 2: External `--mise-lock /outside/project-sidecar.lock` whose sidecar path falls back
-    // to `<project_dir>/.mise/locks/npm-prettier/3.10.1`.
+    // to `<project_dir>/.mise/locks/npm-prettier/<version>`.
     copy_dir_all(
         &repo_root().join(".config/mise/locks/npm-prettier"),
         &project_dir.join(".mise/locks/npm-prettier"),
@@ -1235,13 +1243,16 @@ backend = "npm:prettier"
     let external_lock = external_dir.join("project-sidecar.lock");
     fs::write(
         &external_lock,
-        r#"lockfile_version = 3
+        format!(
+            r#"lockfile_version = 3
 
 [[tools."npm:prettier"]]
-version = "3.10.1"
-aube = { path = ".mise/locks/npm-prettier/3.10.1" }
+version = "{v}"
+aube = {{ path = ".mise/locks/npm-prettier/{v}" }}
 backend = "npm:prettier"
 "#,
+            v = common::prettier_version()
+        ),
     )
     .unwrap();
 
@@ -1264,7 +1275,7 @@ backend = "npm:prettier"
     let ext_bom: Value = serde_json::from_slice(&ext_out.stdout).unwrap();
     assert_valid_cyclonedx_1_7(&ext_bom);
     let ext_purls = collect_purls(ext_bom["components"].as_array().unwrap());
-    assert!(ext_purls.contains("pkg:npm/prettier@3.10.1"));
+    assert!(ext_purls.contains(common::prettier_purl()));
 }
 
 #[test]
