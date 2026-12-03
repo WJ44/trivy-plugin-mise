@@ -17,7 +17,7 @@ uv = "0.13.10"
 ripgrep = "16.0.0"
 yq = "4.54.3"
 "github:newren/git-filter-repo" = "2.47.0"
-"aqua:rvben/rumdl" = "0.3.9"
+"aqua:rvben/rumdl" = "0.3.10"
 "github:WJ44/trivy-plugin-mise" = "v1.3.0"
 "aqua:CycloneDX/cyclonedx-cli" = "0.33.1"
 
