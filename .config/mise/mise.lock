@@ -266,7 +266,7 @@ url = "https://nodejs.org/dist/v26.14.0/node-v26.14.0-win-x64.zip"
 
 [[tools."npm:@commitlint/cli"]]
 version = "21.3.0"
-aube = { path = "locks/npm-commitlint-cli/21.3.0", digest = "sha256:6e35df615d75d2714e578cb5b973fc40f885f6b88928735b1daf889e71ee9faa" }
+aube = { path = "locks/npm-commitlint-cli/21.3.0", digest = "sha256:4f87ff7ea764e84d1072887129323a26bfd40cd12dea580ca292cf66f587a73c" }
 backend = "npm:@commitlint/cli"
 specifiers = ["21.3.0"]
 
