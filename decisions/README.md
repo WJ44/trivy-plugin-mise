@@ -21,3 +21,4 @@ this repository.
 | ID | Title | Status | Finality | Date |
 | --- | --- | --- | --- | --- |
 | [001](001-language-and-distribution.md) | Implementation language and distribution model | Active | Standard | 2026-11-13 |
+| [002](002-pure-filesystem-vs-mise-sbom.md) | Pure-filesystem SBOM generation vs. delegating to mise sbom | Active | Standard | 2026-12-16 |

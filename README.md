@@ -33,12 +33,13 @@ generation and vulnerability scanning.
   work cleanly.
 - **`mise.lock` & Sidecar Lockfile Extraction:** Normalizes `mise.lock`
   (`lockfile_version = 3`, `4`, and `5`) backends (`npm`, `pipx`/`python`,
-  `cargo`, `aqua`/`github`/`ubi`, `go`, and generic tools) into standard Package
-  URLs (PURLs) with platform checksums, download URLs, and provenance
-  properties. Verifies SHA-256 digests and materializes sidecar lockfiles
-  (`aube-lock.yaml` mapped to `pnpm-lock.yaml`, `uv.lock`, `Cargo.lock`, etc.)
-  in an ephemeral workspace for Trivy inspection without mutating the
-  repository.
+  `cargo`, `gem`, `dotnet`, `aqua`/`github`/`ubi`, `gitlab`, `go`, and generic
+  tools) into standard Package URLs (PURLs) with platform checksums,
+  credential-redacted download and SLSA attestation URLs, forge `vcs` external
+  references, and provenance properties. Verifies SHA-256 digests and
+  materializes sidecar lockfiles (`aube-lock.yaml` mapped to `pnpm-lock.yaml`,
+  `uv.lock`, `Cargo.lock`, etc.) in an ephemeral workspace for Trivy inspection
+  without mutating the repository.
 - **Multi-Tier Vulnerability & License Scanning (`scan`):**
   1. **Repository tier (`repo`):** Scans repository dependencies for
      vulnerabilities and license compliance (`--scanners vuln,license`),
@@ -56,6 +57,15 @@ generation and vulnerability scanning.
   [Decision 001](decisions/001-language-and-distribution.md)), supporting both
   `trivy plugin install` (`trivy mise ...`) and standalone installation via
   `mise` (`trivy-plugin-mise ...`).
+- **Complementary to Native `mise sbom`:** While `mise` v2026.12.9+ offers a
+  built-in `mise sbom` command (CycloneDX 1.6 for configured tools),
+  `trivy-plugin-mise` remains pure-filesystem (no `mise` binary or `mise trust`
+  required for `sbom`), emits CycloneDX 1.7 `formulation[]` MBOMs alongside
+  `trivy fs`, extracts `.mise/locks/` transitive dependencies, and runs
+  multi-tier vulnerability/license scans while aligning with `mise sbom` on
+  ecosystem PURLs, `vcs`/SLSA references, and URL credential redaction—see
+  [Comparison with `mise sbom`](docs/usage.md#comparison-with-mise-sbom) and
+  [Decision 002](decisions/002-pure-filesystem-vs-mise-sbom.md).
 
 For full CLI flags, PURL mappings, sidecar lockfile mechanics, and CI recipes,
 see the [**Usage Guide (`docs/usage.md`)**](docs/usage.md).
