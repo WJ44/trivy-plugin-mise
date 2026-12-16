@@ -469,7 +469,11 @@ pub fn verify_sidecar_digest(
         path: target_file.display().to_string(),
         source,
     })?;
-    let actual_hex = format!("{:x}", Sha256::digest(&bytes));
+    // sha2 0.11 digests (`hybrid_array::Array`) do not implement `LowerHex`.
+    let actual_hex: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
 
     if actual_hex != expected_hex {
         return Err(SidecarError::DigestMismatch {
