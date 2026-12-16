@@ -11,13 +11,24 @@ permissions:
   issues: write
   pull-requests: write
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   release-please:
     if: vars.RELEASE_PLEASE_ENABLED != 'false'
-    runs-on: ubuntu-latest
+    runs-on: >-
+      ${{ fromJSON((startsWith(vars.ACTIONS_RUNNER, '[') ||
+      startsWith(vars.ACTIONS_RUNNER, '{') || startsWith(vars.ACTIONS_RUNNER,
+      '"')) && vars.ACTIONS_RUNNER || toJSON(vars.ACTIONS_RUNNER ||
+      'ubuntu-latest')) }}
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Check release-please prerequisites
         env:
