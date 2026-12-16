@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.0](https://github.com/WJ44/trivy-plugin-mise/compare/v1.5.0...v1.6.0) (2026-12-16)
+
+
+### Features
+
+* **sbom:** adopt mise sbom PURL, reference, and URL redaction parity ([#97](https://github.com/WJ44/trivy-plugin-mise/issues/97)) ([6596412](https://github.com/WJ44/trivy-plugin-mise/commit/6596412d120a8bc9eaf6ff1ab3485260d7a7de1d))
+
 ## [1.5.0](https://github.com/WJ44/trivy-plugin-mise/compare/v1.4.0...v1.5.0) (2026-12-01)
 
 
