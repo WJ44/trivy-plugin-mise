@@ -339,23 +339,28 @@ using its effective backend (`tool.backend` when present, or the
 Locked tools are mapped to standard
 [Package URLs (PURLs)](https://github.com/package-url/purl-spec) as follows:
 
-| `mise.lock` Backend Prefix                 | Generated Package URL (PURL)                                    | Example (`backend` + `version`)                                                          |
-| ------------------------------------------ | --------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `npm:<package>` (unscoped)                 | `pkg:npm/<lowercased-name>@<version>`                           | `npm:prettier` (`3.5.3`) -> `pkg:npm/prettier@3.5.3`                                     |
-| `npm:@<scope>/<name>` (scoped)             | `pkg:npm/%40<lowercased-scope>/<lowercased-name>@<version>`     | `npm:@commitlint/cli` (`19.8.0`) -> `pkg:npm/%40commitlint/cli@19.8.0`                   |
-| `pipx:<package>` or `python:<package>`     | `pkg:pypi/<normalized-name>@<version>` (lowercased, `_` -> `-`) | `pipx:pre_commit` (`4.2.0`) -> `pkg:pypi/pre-commit@4.2.0`                               |
-| `cargo:<crate>`                            | `pkg:cargo/<crate>@<version>`                                   | `cargo:cargo-audit` (`0.21.2`) -> `pkg:cargo/cargo-audit@0.21.2`                         |
-| `aqua:<owner>/<repo>[/<subpath>]`          | `pkg:github/<owner>/<repo>@<version>[#<subpath>]` (lowercased)  | `aqua:aquasecurity/trivy` (`0.76.2`) -> `pkg:github/aquasecurity/trivy@0.76.2`           |
-| `github:<owner>/<repo>[/<subpath>]`        | `pkg:github/<owner>/<repo>@<version>[#<subpath>]` (lowercased)  | `github:WJ44/trivy-plugin-mise` (`1.1.0`) -> `pkg:github/wj44/trivy-plugin-mise@1.1.0`   |
-| `ubi:<owner>/<repo>[/<subpath>]`           | `pkg:github/<owner>/<repo>@<version>[#<subpath>]` (lowercased)  | `ubi:BurntSushi/ripgrep` (`14.1.1`) -> `pkg:github/burntsushi/ripgrep@14.1.1`            |
-| `ubi:https://...` (direct URL)             | `pkg:generic/<tool-name>@<version>?download_url=<url>`          | `ubi:https://example.com/tool.tar.gz` -> `pkg:generic/tool@1.0.0?download_url=...`       |
-| `go:<module-path>`                         | `pkg:golang/[<namespace>/]<name>@<version>`                     | `go:mvdan.cc/sh/v3/cmd/shfmt` (`3.11.0`) -> `pkg:golang/mvdan.cc/sh/v3/cmd/shfmt@3.11.0` |
-| `core:<name>` or any other / bare tool key | `pkg:generic/<name>@<version>[?download_url=<platform-url>]`    | `core:node` (`22.14.0`) -> `pkg:generic/node@22.14.0`                                    |
+| `mise.lock` Backend Prefix                 | Generated Package URL (PURL)                                          | Example (`backend` + `version`)                                                                                |
+| ------------------------------------------ | --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `npm:<package>` (unscoped)                 | `pkg:npm/<lowercased-name>@<version>`                                 | `npm:prettier` (`3.5.3`) -> `pkg:npm/prettier@3.5.3`                                                           |
+| `npm:@<scope>/<name>` (scoped)             | `pkg:npm/%40<lowercased-scope>/<lowercased-name>@<version>`           | `npm:@commitlint/cli` (`19.8.0`) -> `pkg:npm/%40commitlint/cli@19.8.0`                                         |
+| `pipx:<package>` or `python:<package>`     | `pkg:pypi/<normalized-name>@<version>` (lowercased, `_` -> `-`)       | `pipx:pre_commit` (`4.2.0`) -> `pkg:pypi/pre-commit@4.2.0`                                                     |
+| `cargo:<crate>`                            | `pkg:cargo/<crate>@<version>`                                         | `cargo:cargo-audit` (`0.21.2`) -> `pkg:cargo/cargo-audit@0.21.2`                                               |
+| `gem:<package>`                            | `pkg:gem/<package>@<version>`                                         | `gem:rubocop` (`1.75.0`) -> `pkg:gem/rubocop@1.75.0`                                                           |
+| `dotnet:<package>`                         | `pkg:nuget/<package>@<version>`                                       | `dotnet:dotnet-ef` (`9.0.0`) -> `pkg:nuget/dotnet-ef@9.0.0`                                                    |
+| `aqua:<owner>/<repo>[/<subpath>]`          | `pkg:github/<owner>/<repo>@<version>[#<subpath>]` (lowercased)        | `aqua:aquasecurity/trivy` (`0.76.2`) -> `pkg:github/aquasecurity/trivy@0.76.2`                                 |
+| `github:<owner>/<repo>[/<subpath>]`        | `pkg:github/<owner>/<repo>@<version>[#<subpath>]` (lowercased)        | `github:WJ44/trivy-plugin-mise` (`1.1.0`) -> `pkg:github/wj44/trivy-plugin-mise@1.1.0`                         |
+| `ubi:<owner>/<repo>[/<subpath>]`           | `pkg:github/<owner>/<repo>@<version>[#<subpath>]` (lowercased)        | `ubi:BurntSushi/ripgrep` (`14.1.1`) -> `pkg:github/burntsushi/ripgrep@14.1.1`                                  |
+| `ubi:https://...` (direct URL)             | `pkg:generic/<tool-name>@<version>?download_url=<redacted-url>`       | `ubi:https://example.com/tool.tar.gz` -> `pkg:generic/tool@1.0.0?download_url=https%3A%2F%2Fexample.com%2F...` |
+| `gitlab:<owner>/<repo>[/<subpath>]`        | `pkg:generic/<repo>@<version>?vcs_url=https%3A%2F%2Fgitlab.com%2F...` | `gitlab:inkscape/inkscape` (`1.4.0`) -> `pkg:generic/inkscape@1.4.0?vcs_url=https%3A%2F%2Fgitlab.com%2F...`    |
+| `go:<module>/cmd/<rest>`                   | `pkg:golang/<module>@<version>#cmd/<rest>`                            | `go:mvdan.cc/sh/v3/cmd/shfmt` (`3.11.0`) -> `pkg:golang/mvdan.cc/sh/v3@3.11.0#cmd/shfmt`                       |
+| `go:<module-path>` (without `/cmd/`)       | `pkg:golang/[<namespace>/]<name>@<version>`                           | `go:github.com/junegunn/fzf` (`0.60.0`) -> `pkg:golang/github.com/junegunn/fzf@0.60.0`                         |
+| `core:<name>` or any other / bare tool key | `pkg:generic/<name>@<version>[?download_url=<redacted-platform-url>]` | `core:node` (`22.14.0`) -> `pkg:generic/node@22.14.0`                                                          |
 
-### Platform Checksums, Download URLs & Provenance Properties
+### Platform Checksums, Download URLs, References & Redaction
 
 Each normalized `mise.lock` component sets `bom-ref` to its PURL and records
-`mise:*` properties and references from `[tools.<name>.platforms.<triple>]`:
+`mise:*` properties and `externalReferences[]` entries from
+`[tools.<name>.platforms.<triple>]` and the tool's backend:
 
 - **Base properties (always emitted):**
   - `mise:tool`: Tool name key in `mise.lock`.
@@ -367,6 +372,22 @@ Each normalized `mise.lock` component sets `bom-ref` to its PURL and records
   - `mise:<sidecar>:path` and `mise:<sidecar>:digest`: Emitted when a tool entry
     references a sidecar lockfile table (for example
     `aube = { path = ".mise/locks/...", digest = "sha256:..." }`).
+- **Forge `vcs` external references (always emitted for forge shorthands):**
+  - GitHub- and GitLab-backed tools (`aqua:`, `github:`, `ubi:` non-URL
+    shorthands, and `gitlab:`) emit a `vcs` entry in `externalReferences[]`
+    (`https://github.com/<owner>/<repo>` or `https://gitlab.com/<owner>/<repo>`)
+    regardless of whether `--platform` is set.
+- **URL credential redaction:**
+  - Before emitting any download or attestation URL into `externalReferences[]`,
+    `mise:platform:<plat>:url` properties, or `pkg:generic/?download_url=...`
+    PURLs, embedded `user:pass@` / `user@` userinfo and sensitive query
+    parameters (`token`, `access_token`, `auth`, `authorization`, `key`,
+    `api_key`, `apikey`, `sig`, `signature`, `password`, `passwd`, `secret`,
+    `client_secret`, `private_token`, `job_token`, `id_token`, `refresh_token`,
+    `session_token`, `X-Amz-Signature`, `X-Amz-Credential`,
+    `X-Amz-Security-Token`, `AWSAccessKeyId`, `X-Goog-Signature`,
+    `X-Goog-Credential`, matched case-insensitively) are stripped while
+    preserving non-sensitive query parameters and URL fragments.
 - **When `--platform <TRIPLE>` is specified (and present on the tool):**
   - Top-level component `hashes[]` is populated from
     `platforms.<TRIPLE>.checksum` (supporting `sha256:`, `sha384:`, `sha512:`,
@@ -375,16 +396,21 @@ Each normalized `mise.lock` component sets `bom-ref` to its PURL and records
   - `mise:provenance` is set if `platforms.<TRIPLE>.provenance` is present (e.g.
     `github-attestations`, `cosign`, `slsa`).
   - Platform properties `mise:platform:<TRIPLE>:checksum`,
-    `mise:platform:<TRIPLE>:url`, `mise:platform:<TRIPLE>:provenance`, and
+    `mise:platform:<TRIPLE>:url` (redacted),
+    `mise:platform:<TRIPLE>:provenance`, and
     `mise:platform:<TRIPLE>:checksum_source` are emitted for `<TRIPLE>`, along
-    with a `distribution` entry in `externalReferences[]` when `url` is present.
-  - For `pkg:generic` tools (and `ubi:` URL backends), `?download_url=<url>` is
-    appended to the PURL when `platforms.<TRIPLE>.url` is available.
+    with a `distribution` entry in `externalReferences[]` when `url` is present,
+    and an `attestation` entry in `externalReferences[]` when
+    `provenance = { slsa = { url = "..." } }` provides an attestation URL.
+  - For `pkg:generic` tools (and `ubi:` URL backends),
+    `?download_url=<redacted-url>` is appended to the PURL when
+    `platforms.<TRIPLE>.url` is available.
 - **When `--platform` is omitted (default):**
   - Top-level `hashes[]` is left empty because a single component entry
     represents all locked platforms.
-  - `mise:platform:<plat>:*` properties and `distribution` `externalReferences`
-    are emitted for **every** platform present in `mise.lock`.
+  - `mise:platform:<plat>:*` properties, `distribution` `externalReferences`,
+    and SLSA `attestation` `externalReferences` are emitted for **every**
+    matching platform present in `mise.lock`.
   - Top-level `mise:provenance` is emitted when all provenance-bearing platforms
     on the tool agree on the same provenance type.
 
@@ -499,6 +525,40 @@ inspects top-level `components[]`):
   configured `supplier`/`authors`), and whose top-level `components[]` and
   `dependencies[]` contain the `mise.lock` tools and `.mise/locks/` transitive
   packages directly.
+
+---
+
+## Comparison with `mise sbom`
+
+[`jdx/mise`](https://github.com/jdx/mise) v2026.12.9+ provides a built-in
+`mise sbom` command that outputs CycloneDX 1.6 JSON for configured tools.
+`trivy-plugin-mise` maintains parity with `mise sbom`'s PURL mappings (`gem:`,
+`dotnet:`, `gitlab:`, `go:` `/cmd/` subpaths), forge `vcs` and SLSA
+`attestation` external references, and URL credential redaction, while staying
+pure-filesystem and complementary in scope (see
+[Decision 002](../decisions/002-pure-filesystem-vs-mise-sbom.md)):
+
+| Capability                             | Native `mise sbom`                        | `trivy-plugin-mise`                                                                |
+| -------------------------------------- | ----------------------------------------- | ---------------------------------------------------------------------------------- |
+| **CycloneDX spec version**             | `1.6`                                     | `1.7`                                                                              |
+| **Product BOM + `formulation[]` MBOM** | Toolchain-only `components[]`             | Merges `trivy fs` runtime `components[]` with toolchain `formulation[]` (default)  |
+| **Transitive sidecar lockfiles**       | No (`mise`-configured tools only)         | Yes (`aube-lock.yaml`, `uv.lock`, `pnpm-lock.yaml`, `Cargo.lock`) + SHA-256 verify |
+| **Vulnerability & license scanning**   | No (SBOM emission only)                   | Yes (`scan`: `repo`, `toolchain`, and opt-in `gobinary` tiers)                     |
+| **Runtime `mise` / `mise trust`**      | Required (`mise` evaluates workspace)     | Not required for `sbom` or `scan` Tiers 1–2 (pure-filesystem)                      |
+| **Global / monorepo `mise` context**   | Yes (native `mise` config & `--monorepo`) | Repository-scoped configs/lockfiles (`--include-local` opt-in)                     |
+| **PURL, `vcs`, `attestation`, redact** | Built-in                                  | Parity on PURLs, `vcs`, SLSA `attestation`, and credential redaction               |
+
+**When to use which:**
+
+- **Use native `mise sbom`** when you already run `mise >= v2026.12.9` in a
+  trusted environment and only need a quick CycloneDX 1.6 list of configured
+  tools (including global configs or `--monorepo` layouts) without product BOM
+  merging, sidecar transitive graphs, or Trivy scanning.
+- **Use `trivy-plugin-mise`** when you want a complete CycloneDX 1.7 product
+  SBOM keeping developer tools isolated under `formulation[]`, transitive
+  dependencies extracted from `.mise/locks/`, multi-tier vulnerability and
+  license scanning via `trivy`, or pure-filesystem SBOM generation in CI/CD
+  pipelines where `mise` is absent or `mise trust` should not run.
 
 ---
 

@@ -99,38 +99,91 @@ pub struct SidecarLock {
 }
 
 /// Per-platform artifact metadata from `[tools.<name>."platforms.<os>-<arch>"]`.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PlatformAsset {
-    #[serde(default)]
     pub checksum: Option<String>,
-    #[serde(default)]
     pub checksum_source: Option<String>,
-    #[serde(default)]
     pub url: Option<String>,
-    #[serde(default)]
     pub url_api: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_platform_provenance")]
     pub provenance: Option<String>,
+    /// Optional attestation URL from table-form provenance (such as `provenance = { slsa = { url = "..." } }`).
+    pub provenance_url: Option<String>,
 }
 
-fn deserialize_platform_provenance<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let Some(value) = Option::<toml::Value>::deserialize(deserializer)? else {
-        return Ok(None);
+#[derive(Debug, Deserialize)]
+struct RawPlatformAsset {
+    #[serde(default)]
+    checksum: Option<String>,
+    #[serde(default)]
+    checksum_source: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    url_api: Option<String>,
+    #[serde(default)]
+    provenance: Option<toml::Value>,
+}
+
+impl<'de> Deserialize<'de> for PlatformAsset {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = RawPlatformAsset::deserialize(deserializer)?;
+        let (provenance, provenance_url) = parse_platform_provenance::<D::Error>(raw.provenance)?;
+        Ok(Self {
+            checksum: raw.checksum,
+            checksum_source: raw.checksum_source,
+            url: raw.url,
+            url_api: raw.url_api,
+            provenance,
+            provenance_url,
+        })
+    }
+}
+
+fn parse_platform_provenance<E: serde::de::Error>(
+    value: Option<toml::Value>,
+) -> Result<(Option<String>, Option<String>), E> {
+    let Some(value) = value else {
+        return Ok((None, None));
     };
 
     match value {
-        toml::Value::String(s) => Ok(Some(s)),
-        toml::Value::Table(table) if table.contains_key("slsa") => Ok(Some("slsa".to_string())),
+        toml::Value::String(s) => Ok((Some(s), None)),
         toml::Value::Table(table) => {
-            let keys: Vec<&str> = table.keys().map(String::as_str).collect();
-            Err(serde::de::Error::custom(format!(
-                "unrecognized platform provenance table keys: {keys:?}"
-            )))
+            let Some(slsa_val) = table.get("slsa") else {
+                let keys: Vec<&str> = table.keys().map(String::as_str).collect();
+                return Err(E::custom(format!(
+                    "unrecognized platform provenance table keys: {keys:?}"
+                )));
+            };
+            let slsa_table = slsa_val.as_table().ok_or_else(|| {
+                E::custom(format!(
+                    "expected `slsa` provenance value to be a table, got {}",
+                    slsa_val.type_str()
+                ))
+            })?;
+            let url = match slsa_table.get("url") {
+                Some(url_val) => {
+                    let raw_url = url_val.as_str().ok_or_else(|| {
+                        E::custom(format!(
+                            "expected `slsa.url` to be a string, got {}",
+                            url_val.type_str()
+                        ))
+                    })?;
+                    let trimmed = raw_url.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed.to_string())
+                    }
+                }
+                None => None,
+            };
+            Ok((Some("slsa".to_string()), url))
         }
-        other => Err(serde::de::Error::custom(format!(
+        other => Err(E::custom(format!(
             "expected string or `{{ slsa = {{ ... }} }}` table for platform provenance, got {}",
             other.type_str()
         ))),
@@ -514,6 +567,101 @@ provenance = { slsa = { url = "https://github.com/example/slsatool/releases/down
             slsatool.platforms["linux-x64"].provenance.as_deref(),
             Some("slsa")
         );
+        assert_eq!(
+            slsatool.platforms["linux-x64"].provenance_url.as_deref(),
+            Some(
+                "https://github.com/example/slsatool/releases/download/v1.0.0/multiple.intoto.jsonl"
+            )
+        );
+    }
+
+    #[test]
+    fn parses_platform_provenance_variants() {
+        let content = r#"
+lockfile_version = 4
+
+[[tools.variants]]
+version = "1.0.0"
+backend = "github:example/variants"
+
+[tools.variants."platforms.linux-x64"]
+provenance = "github-attestations"
+
+[tools.variants."platforms.macos-arm64"]
+provenance = { slsa = {} }
+
+[tools.variants."platforms.windows-x64"]
+provenance = { slsa = { url = "https://example.com/attestation.intoto.jsonl" } }
+"#;
+        let lock = MiseLock::from_str(content).unwrap();
+        let tool = &lock.tools["variants"][0];
+
+        assert_eq!(
+            tool.platforms["linux-x64"].provenance.as_deref(),
+            Some("github-attestations")
+        );
+        assert_eq!(tool.platforms["linux-x64"].provenance_url, None);
+
+        assert_eq!(
+            tool.platforms["macos-arm64"].provenance.as_deref(),
+            Some("slsa")
+        );
+        assert_eq!(tool.platforms["macos-arm64"].provenance_url, None);
+
+        assert_eq!(
+            tool.platforms["windows-x64"].provenance.as_deref(),
+            Some("slsa")
+        );
+        assert_eq!(
+            tool.platforms["windows-x64"].provenance_url.as_deref(),
+            Some("https://example.com/attestation.intoto.jsonl")
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_platform_provenance_variants() {
+        let invalid_cases = [
+            r#"
+lockfile_version = 4
+
+[[tools.bad]]
+version = "1.0.0"
+[tools.bad."platforms.linux-x64"]
+provenance = { unknown = {} }
+"#,
+            r#"
+lockfile_version = 4
+
+[[tools.bad]]
+version = "1.0.0"
+[tools.bad."platforms.linux-x64"]
+provenance = { slsa = "https://example.com/bad" }
+"#,
+            r#"
+lockfile_version = 4
+
+[[tools.bad]]
+version = "1.0.0"
+[tools.bad."platforms.linux-x64"]
+provenance = { slsa = { url = 42 } }
+"#,
+            r#"
+lockfile_version = 4
+
+[[tools.bad]]
+version = "1.0.0"
+[tools.bad."platforms.linux-x64"]
+provenance = 123
+"#,
+        ];
+
+        for content in invalid_cases {
+            let err = MiseLock::from_str(content).unwrap_err();
+            assert!(
+                matches!(err, MiseLockError::InvalidTool { .. }),
+                "expected InvalidTool, got {err:?}"
+            );
+        }
     }
 
     #[test]

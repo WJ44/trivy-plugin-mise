@@ -125,8 +125,21 @@ fn normalizes_fixture_to_cyclonedx_components() {
             content: "bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf".to_string(),
         }]
     );
-    assert_eq!(trivy.external_references.len(), 1);
-    assert_eq!(trivy.external_references[0].hashes, trivy.hashes);
+    assert_eq!(trivy.external_references.len(), 2);
+    let trivy_dist: Vec<_> = trivy
+        .external_references
+        .iter()
+        .filter(|r| r.ref_type == "distribution")
+        .collect();
+    assert_eq!(trivy_dist.len(), 1);
+    assert_eq!(trivy_dist[0].hashes, trivy.hashes);
+    assert!(
+        trivy
+            .external_references
+            .iter()
+            .any(|r| r.ref_type == "vcs" && r.url == "https://github.com/aquasecurity/trivy"),
+        "expected GitHub vcs externalReference on trivy"
+    );
     assert_eq!(prop(trivy, "mise:backend"), Some("aqua:aquasecurity/trivy"));
     assert_eq!(prop(trivy, "mise:provenance"), Some("cosign"));
 
@@ -181,12 +194,23 @@ fn normalizes_fixture_to_cyclonedx_components() {
         .find(|c| c.name == "lefthook")
         .expect("multi-platform lefthook");
     assert!(multi_lefthook.hashes.is_empty());
-    assert_eq!(multi_lefthook.external_references.len(), 2);
+    assert_eq!(multi_lefthook.external_references.len(), 3);
+    let multi_dist: Vec<_> = multi_lefthook
+        .external_references
+        .iter()
+        .filter(|r| r.ref_type == "distribution")
+        .collect();
+    assert_eq!(multi_dist.len(), 2);
+    assert!(
+        multi_dist
+            .iter()
+            .all(|r| r.hashes.len() == 1 && r.hashes[0].alg == "SHA-256")
+    );
     assert!(
         multi_lefthook
             .external_references
             .iter()
-            .all(|r| r.hashes.len() == 1 && r.hashes[0].alg == "SHA-256")
+            .any(|r| r.ref_type == "vcs" && r.url == "https://github.com/evilmartians/lefthook")
     );
 }
 
@@ -218,8 +242,16 @@ fn parses_and_normalizes_repository_mise_lock() {
         trivy
             .external_references
             .iter()
+            .filter(|r| r.ref_type == "distribution")
             .all(|r| !r.hashes.is_empty()),
         "expected hashes on trivy distribution externalReferences"
+    );
+    assert!(
+        trivy
+            .external_references
+            .iter()
+            .any(|r| r.ref_type == "vcs" && r.url == "https://github.com/aquasecurity/trivy"),
+        "expected GitHub vcs externalReference on trivy"
     );
     assert_eq!(prop(trivy, "mise:provenance"), Some("cosign"));
 
@@ -284,6 +316,10 @@ fn parses_v4_fixture_and_normalizes_components() {
         slsatool.platforms["linux-x64"].provenance.as_deref(),
         Some("slsa")
     );
+    assert_eq!(
+        slsatool.platforms["linux-x64"].provenance_url.as_deref(),
+        Some("https://github.com/example/slsatool/releases/download/v1.0.0/multiple.intoto.jsonl")
+    );
 
     let components = normalize_lock(&lock, Some("linux-x64")).expect("normalize v4 should succeed");
     assert_eq!(components.len(), 6);
@@ -318,6 +354,21 @@ fn parses_v4_fixture_and_normalizes_components() {
         .find(|c| c.name == "slsatool")
         .expect("slsatool component");
     assert_eq!(prop(slsa_comp, "mise:provenance"), Some("slsa"));
+    assert!(
+        slsa_comp.external_references.iter().any(|r| {
+            r.ref_type == "attestation"
+                && r.url
+                    == "https://github.com/example/slsatool/releases/download/v1.0.0/multiple.intoto.jsonl"
+        }),
+        "expected SLSA attestation externalReference on slsatool"
+    );
+    assert!(
+        slsa_comp
+            .external_references
+            .iter()
+            .any(|r| r.ref_type == "vcs" && r.url == "https://github.com/example/slsatool"),
+        "expected GitHub vcs externalReference on slsatool"
+    );
 }
 
 #[test]

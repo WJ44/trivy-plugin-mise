@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use serde::Serialize;
 
 use crate::mise_lock::{LockedTool, MiseLock, PlatformAsset};
-use crate::purl::{PurlError, tool_to_purl};
+use crate::purl::{PurlError, parse_forge_repo, redact_url_credentials, tool_to_purl};
 
 /// CycloneDX component scope (`required`, `optional`, or `excluded`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -153,6 +153,15 @@ pub fn normalize_tool(
         }
     }
 
+    if let Some(vcs_url) = derive_vcs_url(backend) {
+        external_references.push(CycloneDxExternalReference {
+            ref_type: "vcs".to_string(),
+            url: vcs_url,
+            comment: None,
+            hashes: Vec::new(),
+        });
+    }
+
     Ok(CycloneDxComponent {
         bom_ref: purl.clone(),
         component_type: "application".to_string(),
@@ -213,15 +222,13 @@ fn derive_coordinates(tool: &LockedTool) -> (Option<String>, String) {
         .strip_prefix("aqua:")
         .or_else(|| backend.strip_prefix("github:"))
         .or_else(|| backend.strip_prefix("ubi:"))
+        .or_else(|| backend.strip_prefix("gitlab:"))
     {
         let repo = repo.trim();
         if is_http_url(repo) {
             return (None, strip_backend_prefix(&tool.name).to_string());
         }
-        let mut parts = repo.trim_matches('/').splitn(3, '/');
-        let owner = parts.next().unwrap_or_default();
-        let name = parts.next().unwrap_or_default();
-        if !owner.is_empty() && !name.is_empty() {
+        if let Some((owner, name, _)) = parse_forge_repo(repo) {
             return (Some(owner.to_string()), name.to_string());
         }
         return (None, repo.to_string());
@@ -236,6 +243,8 @@ fn derive_coordinates(tool: &LockedTool) -> (Option<String>, String) {
         .or_else(|| backend.strip_prefix("pipx:"))
         .or_else(|| backend.strip_prefix("python:"))
         .or_else(|| backend.strip_prefix("core:"))
+        .or_else(|| backend.strip_prefix("gem:"))
+        .or_else(|| backend.strip_prefix("dotnet:"))
     {
         let pkg = pkg.trim();
         if !pkg.is_empty() {
@@ -303,6 +312,25 @@ fn resolve_provenance(tool: &LockedTool, target_platform: Option<&str>) -> Optio
     }
 }
 
+fn derive_vcs_url(backend: &str) -> Option<String> {
+    let trimmed = backend.trim();
+    if let Some(repo) = trimmed
+        .strip_prefix("aqua:")
+        .or_else(|| trimmed.strip_prefix("github:"))
+        .or_else(|| trimmed.strip_prefix("ubi:"))
+    {
+        let (owner, name, _) = parse_forge_repo(repo)?;
+        return Some(format!("https://github.com/{owner}/{name}"));
+    }
+
+    if let Some(repo) = trimmed.strip_prefix("gitlab:") {
+        let (owner, name, _) = parse_forge_repo(repo)?;
+        return Some(format!("https://gitlab.com/{owner}/{name}"));
+    }
+
+    None
+}
+
 fn push_platform_metadata(
     platform: &str,
     asset: &PlatformAsset,
@@ -316,28 +344,42 @@ fn push_platform_metadata(
         });
     }
     if let Some(url) = &asset.url {
-        properties.push(CycloneDxProperty {
-            name: format!("mise:platform:{platform}:url"),
-            value: url.clone(),
-        });
-        let hashes = asset
-            .checksum
-            .as_deref()
-            .and_then(parse_checksum_to_hash)
-            .into_iter()
-            .collect();
-        external_references.push(CycloneDxExternalReference {
-            ref_type: "distribution".to_string(),
-            url: url.clone(),
-            comment: Some(format!("Platform {platform} download")),
-            hashes,
-        });
+        let redacted_url = redact_url_credentials(url);
+        if !redacted_url.is_empty() {
+            properties.push(CycloneDxProperty {
+                name: format!("mise:platform:{platform}:url"),
+                value: redacted_url.clone(),
+            });
+            let hashes = asset
+                .checksum
+                .as_deref()
+                .and_then(parse_checksum_to_hash)
+                .into_iter()
+                .collect();
+            external_references.push(CycloneDxExternalReference {
+                ref_type: "distribution".to_string(),
+                url: redacted_url,
+                comment: Some(format!("Platform {platform} download")),
+                hashes,
+            });
+        }
     }
     if let Some(provenance) = &asset.provenance {
         properties.push(CycloneDxProperty {
             name: format!("mise:platform:{platform}:provenance"),
             value: provenance.clone(),
         });
+    }
+    if let Some(provenance_url) = &asset.provenance_url {
+        let redacted_url = redact_url_credentials(provenance_url);
+        if !redacted_url.is_empty() {
+            external_references.push(CycloneDxExternalReference {
+                ref_type: "attestation".to_string(),
+                url: redacted_url,
+                comment: Some(format!("Platform {platform} SLSA provenance attestation")),
+                hashes: Vec::new(),
+            });
+        }
     }
     if let Some(source) = &asset.checksum_source {
         properties.push(CycloneDxProperty {
@@ -429,6 +471,25 @@ mod tests {
             ),
             ("go:gotest", Some("go:gotest"), None, "gotest"),
             ("cargo:ripgrep", Some("cargo:ripgrep"), None, "ripgrep"),
+            ("gem:rubocop", Some("gem:rubocop"), None, "rubocop"),
+            (
+                "dotnet:dotnet-ef",
+                Some("dotnet:dotnet-ef"),
+                None,
+                "dotnet-ef",
+            ),
+            (
+                "gitlab:inkscape/inkscape",
+                Some("gitlab:inkscape/inkscape"),
+                Some("inkscape"),
+                "inkscape",
+            ),
+            (
+                "mycli",
+                Some("gitlab:MyOrg/MyTool/bin/mycli"),
+                Some("MyOrg"),
+                "MyTool",
+            ),
             ("pipx:black", Some("pipx:black"), None, "black"),
             ("python:ansible", Some("python:ansible"), None, "ansible"),
             ("core:node", Some("core:node"), None, "node"),
@@ -491,7 +552,7 @@ mod tests {
 
         let multi = normalize_tool(&tool, None).expect("multi-platform normalize");
         assert!(multi.hashes.is_empty());
-        assert_eq!(multi.external_references.len(), 3);
+        assert_eq!(multi.external_references.len(), 4);
         assert_eq!(
             multi.external_references[0].hashes,
             vec![CycloneDxHash {
@@ -508,6 +569,11 @@ mod tests {
             }]
         );
         assert!(multi.external_references[2].hashes.is_empty());
+        assert_eq!(multi.external_references[3].ref_type, "vcs");
+        assert_eq!(
+            multi.external_references[3].url,
+            "https://github.com/evilmartians/lefthook"
+        );
 
         let json = serde_json::to_value(&multi).expect("serialize component");
         assert_eq!(json["group"], "evilmartians");
@@ -524,7 +590,115 @@ mod tests {
 
         let single = normalize_tool(&tool, Some("linux-x64")).expect("single-platform normalize");
         assert_eq!(single.hashes.len(), 1);
-        assert_eq!(single.external_references.len(), 1);
+        assert_eq!(single.external_references.len(), 2);
         assert_eq!(single.external_references[0].hashes, single.hashes);
+        assert_eq!(single.external_references[1].ref_type, "vcs");
+    }
+
+    #[test]
+    fn emits_vcs_attestation_and_redacts_urls_across_fields() {
+        let mut github_tool = make_tool("slsatool", Some("github:example/slsatool"));
+        github_tool.platforms.insert(
+            "linux-x64".to_string(),
+            PlatformAsset {
+                checksum: Some("sha256:abcd".to_string()),
+                url: Some(
+                    "https://user:secret@dl.example.com/slsatool.tar.gz?version=1&token=xyz"
+                        .to_string(),
+                ),
+                provenance: Some("slsa".to_string()),
+                provenance_url: Some(
+                    "https://bot:pat@att.example.com/slsatool.intoto.jsonl?X-Amz-Signature=sig&fmt=jsonl"
+                        .to_string(),
+                ),
+                ..Default::default()
+            },
+        );
+        let comp = normalize_tool(&github_tool, Some("linux-x64")).unwrap();
+        let url_prop = comp
+            .properties
+            .iter()
+            .find(|p| p.name == "mise:platform:linux-x64:url")
+            .unwrap();
+        assert_eq!(
+            url_prop.value,
+            "https://dl.example.com/slsatool.tar.gz?version=1"
+        );
+        assert_eq!(
+            comp.external_references,
+            vec![
+                CycloneDxExternalReference {
+                    ref_type: "distribution".to_string(),
+                    url: "https://dl.example.com/slsatool.tar.gz?version=1".to_string(),
+                    comment: Some("Platform linux-x64 download".to_string()),
+                    hashes: vec![CycloneDxHash {
+                        alg: "SHA-256".to_string(),
+                        content: "abcd".to_string(),
+                    }],
+                },
+                CycloneDxExternalReference {
+                    ref_type: "attestation".to_string(),
+                    url: "https://att.example.com/slsatool.intoto.jsonl?fmt=jsonl".to_string(),
+                    comment: Some("Platform linux-x64 SLSA provenance attestation".to_string()),
+                    hashes: Vec::new(),
+                },
+                CycloneDxExternalReference {
+                    ref_type: "vcs".to_string(),
+                    url: "https://github.com/example/slsatool".to_string(),
+                    comment: None,
+                    hashes: Vec::new(),
+                },
+            ]
+        );
+
+        let gitlab_tool = make_tool("inkscape", Some("gitlab:inkscape/inkscape/bin/inkscape"));
+        let gitlab_comp = normalize_tool(&gitlab_tool, None).unwrap();
+        assert_eq!(
+            gitlab_comp.external_references,
+            vec![CycloneDxExternalReference {
+                ref_type: "vcs".to_string(),
+                url: "https://gitlab.com/inkscape/inkscape".to_string(),
+                comment: None,
+                hashes: Vec::new(),
+            }]
+        );
+
+        let ubi_url_tool = make_tool(
+            "custom",
+            Some("ubi:https://user:pw@example.com/bin.tgz?sig=1"),
+        );
+        let ubi_url_comp = normalize_tool(&ubi_url_tool, None).unwrap();
+        assert!(ubi_url_comp.external_references.is_empty());
+        assert_eq!(
+            ubi_url_comp.purl,
+            "pkg:generic/custom@1.0.0?download_url=https%3A%2F%2Fexample.com%2Fbin.tgz"
+        );
+
+        let mut core_tool = make_tool("node", Some("core:node"));
+        core_tool.platforms.insert(
+            "linux-x64".to_string(),
+            PlatformAsset {
+                url: Some(
+                    "https://user:pw@nodejs.org/dist/node.tgz?access_token=abc&mirror=1"
+                        .to_string(),
+                ),
+                ..Default::default()
+            },
+        );
+        let core_comp = normalize_tool(&core_tool, Some("linux-x64")).unwrap();
+        assert_eq!(
+            core_comp.purl,
+            "pkg:generic/node@1.0.0?download_url=https%3A%2F%2Fnodejs.org%2Fdist%2Fnode.tgz%3Fmirror%3D1"
+        );
+        assert_eq!(
+            core_comp.external_references[0].url,
+            "https://nodejs.org/dist/node.tgz?mirror=1"
+        );
+        assert!(
+            !core_comp
+                .external_references
+                .iter()
+                .any(|r| r.ref_type == "vcs")
+        );
     }
 }

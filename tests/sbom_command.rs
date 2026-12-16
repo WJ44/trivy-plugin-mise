@@ -622,15 +622,24 @@ fn sbom_components_mode_emits_valid_cyclonedx_accepted_by_trivy_sbom() {
     let ext_refs = lefthook["externalReferences"]
         .as_array()
         .expect("lefthook externalReferences");
-    assert!(ext_refs.len() > 1);
+    let dist_refs: Vec<&Value> = ext_refs
+        .iter()
+        .filter(|r| r["type"] == "distribution")
+        .collect();
+    assert!(dist_refs.len() > 1);
     assert!(
-        ext_refs.iter().all(|r| {
-            r["type"] == "distribution"
-                && r["hashes"]
-                    .as_array()
-                    .is_some_and(|h| !h.is_empty() && h[0]["alg"] == "SHA-256")
+        dist_refs.iter().all(|r| {
+            r["hashes"]
+                .as_array()
+                .is_some_and(|h| !h.is_empty() && h[0]["alg"] == "SHA-256")
         }),
         "expected SHA-256 hashes on all multi-platform distribution externalReferences"
+    );
+    assert!(
+        ext_refs.iter().any(|r| {
+            r["type"] == "vcs" && r["url"] == "https://github.com/evilmartians/lefthook"
+        }),
+        "expected vcs externalReference on lefthook"
     );
 
     let dependencies = bom["dependencies"].as_array().unwrap();
@@ -1813,4 +1822,176 @@ fn sbom_opaque_only_tools_emit_unknown_composition_and_valid_graph_roots() {
             ]
         }])
     );
+}
+
+#[test]
+fn sbom_emits_new_purls_vcs_attestation_and_redacted_urls_valid_cyclonedx_1_7() {
+    let _guard = lock_trivy();
+    let tmp = TempDir::new().expect("create temp dir");
+    let project_dir = tmp.path().join("parity-project");
+    fs::create_dir_all(&project_dir).unwrap();
+
+    fs::write(
+        project_dir.join("mise.toml"),
+        r#"[tools]
+"gem:rubocop" = "1.75.0"
+"dotnet:dotnet-ef" = "9.0.0"
+"gitlab:inkscape/inkscape" = "1.4.0"
+"go:github.com/foo/bar/cmd/baz" = "1.2.3"
+"github:example/slsatool" = "1.0.0"
+node = "26.13.1"
+"#,
+    )
+    .unwrap();
+
+    fs::write(
+        project_dir.join("mise.lock"),
+        r#"lockfile_version = 4
+
+[[tools."gem:rubocop"]]
+version = "1.75.0"
+backend = "gem:rubocop"
+
+[[tools."dotnet:dotnet-ef"]]
+version = "9.0.0"
+backend = "dotnet:dotnet-ef"
+
+[[tools."gitlab:inkscape/inkscape"]]
+version = "1.4.0"
+backend = "gitlab:inkscape/inkscape"
+
+[[tools."go:github.com/foo/bar/cmd/baz"]]
+version = "1.2.3"
+backend = "go:github.com/foo/bar/cmd/baz"
+
+[[tools."github:example/slsatool"]]
+version = "1.0.0"
+backend = "github:example/slsatool"
+
+[tools."github:example/slsatool"."platforms.linux-x64"]
+checksum = "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+url = "https://user:secret@dl.example.com/slsatool.tar.gz?version=1.0&token=ghp_abc&X-Amz-Signature=sig123"
+provenance = { slsa = { url = "https://bot:pat@att.example.com/multiple.intoto.jsonl?X-Amz-Credential=cred&fmt=jsonl" } }
+
+[[tools.node]]
+version = "26.13.1"
+backend = "core:node"
+
+[tools.node."platforms.linux-x64"]
+checksum = "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+url = "https://user:pass@nodejs.org/dist/v26.13.1/node.tar.gz?access_token=tok&mirror=eu"
+"#,
+    )
+    .unwrap();
+
+    // Verify both formulation and components modes validate against CycloneDX 1.7 schema.
+    for (mode, out_name) in [
+        ("formulation", "formulation.cdx.json"),
+        ("components", "components.cdx.json"),
+    ] {
+        let output_path = tmp.path().join(out_name);
+        let output = bin()
+            .args([
+                "sbom",
+                "--mode",
+                mode,
+                "--platform",
+                "linux-x64",
+                "--output",
+                output_path.to_str().unwrap(),
+                project_dir.to_str().unwrap(),
+            ])
+            .output()
+            .expect("run sbom on parity project");
+        assert!(
+            output.status.success(),
+            "sbom --mode {mode} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let bom: Value = serde_json::from_str(&fs::read_to_string(&output_path).unwrap()).unwrap();
+        assert_valid_cyclonedx_1_7(&bom);
+
+        let components = if mode == "formulation" {
+            bom["formulation"][0]["components"].as_array().unwrap()
+        } else {
+            bom["components"].as_array().unwrap()
+        };
+        let purls = collect_purls(components);
+
+        assert!(purls.contains("pkg:gem/rubocop@1.75.0"));
+        assert!(purls.contains("pkg:nuget/dotnet-ef@9.0.0"));
+        assert!(purls.contains(
+            "pkg:generic/inkscape@1.4.0?vcs_url=https%3A%2F%2Fgitlab.com%2Finkscape%2Finkscape"
+        ));
+        assert!(purls.contains("pkg:golang/github.com/foo/bar@1.2.3#cmd/baz"));
+        assert!(purls.contains(
+            "pkg:generic/node@26.13.1?download_url=https%3A%2F%2Fnodejs.org%2Fdist%2Fv26.13.1%2Fnode.tar.gz%3Fmirror%3Deu"
+        ));
+
+        let serialized = fs::read_to_string(&output_path).unwrap();
+        for leaked in [
+            "user:secret",
+            "user:pass",
+            "bot:pat",
+            "ghp_abc",
+            "sig123",
+            "X-Amz-Credential=cred",
+            "access_token=tok",
+        ] {
+            assert!(
+                !serialized.contains(leaked),
+                "credential `{leaked}` leaked into {mode} SBOM output"
+            );
+        }
+
+        let slsatool = components
+            .iter()
+            .find(|c| c["purl"] == "pkg:github/example/slsatool@1.0.0")
+            .expect("slsatool component");
+        let slsa_ext = slsatool["externalReferences"].as_array().unwrap();
+        assert!(slsa_ext.iter().any(|r| {
+            r["type"] == "distribution"
+                && r["url"] == "https://dl.example.com/slsatool.tar.gz?version=1.0"
+        }));
+        assert!(slsa_ext.iter().any(|r| {
+            r["type"] == "attestation"
+                && r["url"] == "https://att.example.com/multiple.intoto.jsonl?fmt=jsonl"
+        }));
+        assert!(
+            slsa_ext.iter().any(|r| {
+                r["type"] == "vcs" && r["url"] == "https://github.com/example/slsatool"
+            })
+        );
+        assert!(
+            slsatool["properties"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["name"] == "mise:platform:linux-x64:url"
+                    && p["value"] == "https://dl.example.com/slsatool.tar.gz?version=1.0")
+        );
+
+        let inkscape = components
+            .iter()
+            .find(|c| c["name"] == "inkscape")
+            .expect("inkscape component");
+        assert!(
+            inkscape["externalReferences"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["type"] == "vcs" && r["url"] == "https://gitlab.com/inkscape/inkscape")
+        );
+
+        let trivy_out = Command::new("trivy")
+            .args(["sbom", "--quiet", output_path.to_str().unwrap()])
+            .output()
+            .expect("run trivy sbom on parity SBOM");
+        assert!(
+            trivy_out.status.success(),
+            "trivy sbom failed on {mode} parity SBOM: {}",
+            String::from_utf8_lossy(&trivy_out.stderr)
+        );
+    }
 }

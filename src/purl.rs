@@ -121,12 +121,24 @@ pub fn backend_to_purl(
         });
     }
 
+    if let Some(gem_name) = backend.strip_prefix("gem:") {
+        return map_registry_package("gem", gem_name, tool_name, backend, version, "gem");
+    }
+
+    if let Some(dotnet_name) = backend.strip_prefix("dotnet:") {
+        return map_registry_package("nuget", dotnet_name, tool_name, backend, version, "dotnet");
+    }
+
     if let Some(repo) = backend
         .strip_prefix("aqua:")
         .or_else(|| backend.strip_prefix("github:"))
         .or_else(|| backend.strip_prefix("ubi:"))
     {
         return map_github(repo, tool_name, backend, version, download_url);
+    }
+
+    if let Some(repo) = backend.strip_prefix("gitlab:") {
+        return map_gitlab(repo, tool_name, backend, version);
     }
 
     if let Some(module) = backend.strip_prefix("go:") {
@@ -147,8 +159,11 @@ pub fn backend_to_purl(
     }
 
     let mut qualifiers = Vec::new();
-    if let Some(url) = download_url.filter(|u| !u.trim().is_empty()) {
-        qualifiers.push(("download_url".to_string(), url.trim().to_string()));
+    if let Some(url) = download_url
+        .map(redact_url_credentials)
+        .filter(|u| !u.is_empty())
+    {
+        qualifiers.push(("download_url".to_string(), url));
     }
 
     Ok(PackageUrl {
@@ -245,6 +260,63 @@ fn map_pypi(
     })
 }
 
+fn map_registry_package(
+    pkg_type: &str,
+    raw_name: &str,
+    tool_name: &str,
+    backend: &str,
+    version: &str,
+    ecosystem_label: &str,
+) -> Result<PackageUrl, PurlError> {
+    let name = raw_name.trim();
+    if name.is_empty() {
+        return Err(PurlError::InvalidBackend {
+            tool: tool_name.to_string(),
+            backend: backend.to_string(),
+            reason: format!("{ecosystem_label} package name is empty"),
+        });
+    }
+    if name.contains('/') || name.chars().any(char::is_whitespace) {
+        return Err(PurlError::InvalidBackend {
+            tool: tool_name.to_string(),
+            backend: backend.to_string(),
+            reason: format!("invalid {ecosystem_label} package name `{name}`"),
+        });
+    }
+
+    Ok(PackageUrl {
+        pkg_type: pkg_type.to_string(),
+        namespace: None,
+        name: percent_encode(name),
+        version: version.to_string(),
+        qualifiers: Vec::new(),
+        subpath: None,
+    })
+}
+
+/// Parses a forge repository slug (`owner/repo[/subpath]`) into `(owner, repo, subpath)`.
+pub(crate) fn parse_forge_repo(repo: &str) -> Option<(&str, &str, Option<&str>)> {
+    let trimmed = repo.trim();
+    if trimmed.is_empty() || trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        return None;
+    }
+
+    let mut parts = trimmed.splitn(3, '/');
+    let owner = parts.next().unwrap_or_default();
+    let name = parts.next().unwrap_or_default();
+    let subpath = parts.next().filter(|s| !s.is_empty());
+
+    if owner.is_empty()
+        || name.is_empty()
+        || owner.chars().any(char::is_whitespace)
+        || name.chars().any(char::is_whitespace)
+    {
+        return None;
+    }
+
+    Some((owner, name, subpath))
+}
+
 fn map_github(
     repo: &str,
     tool_name: &str,
@@ -263,29 +335,32 @@ fn map_github(
 
     // `ubi:` can occasionally reference an arbitrary URL rather than `owner/repo`.
     if repo.starts_with("http://") || repo.starts_with("https://") {
-        let url = download_url.unwrap_or(repo);
+        let raw_url = download_url
+            .filter(|u| !u.trim().is_empty())
+            .unwrap_or(repo);
+        let url = redact_url_credentials(raw_url);
+        let qualifiers = if url.is_empty() {
+            Vec::new()
+        } else {
+            vec![("download_url".to_string(), url)]
+        };
         return Ok(PackageUrl {
             pkg_type: "generic".to_string(),
             namespace: None,
             name: percent_encode(tool_name),
             version: version.to_string(),
-            qualifiers: vec![("download_url".to_string(), url.to_string())],
+            qualifiers,
             subpath: None,
         });
     }
 
-    let mut parts = repo.splitn(3, '/');
-    let owner = parts.next().unwrap_or_default();
-    let name = parts.next().unwrap_or_default();
-    let subpath = parts.next().filter(|s| !s.is_empty()).map(str::to_string);
-
-    if owner.is_empty() || name.is_empty() {
+    let Some((owner, name, subpath)) = parse_forge_repo(repo) else {
         return Err(PurlError::InvalidBackend {
             tool: tool_name.to_string(),
             backend: backend.to_string(),
             reason: "expected `owner/repo` format".to_string(),
         });
-    }
+    };
 
     Ok(PackageUrl {
         pkg_type: "github".to_string(),
@@ -293,7 +368,41 @@ fn map_github(
         name: name.to_ascii_lowercase(),
         version: version.to_string(),
         qualifiers: Vec::new(),
-        subpath,
+        subpath: subpath.map(str::to_string),
+    })
+}
+
+fn map_gitlab(
+    repo: &str,
+    tool_name: &str,
+    backend: &str,
+    version: &str,
+) -> Result<PackageUrl, PurlError> {
+    let repo = repo.trim();
+    if repo.is_empty() {
+        return Err(PurlError::InvalidBackend {
+            tool: tool_name.to_string(),
+            backend: backend.to_string(),
+            reason: "gitlab repository slug is empty".to_string(),
+        });
+    }
+
+    let Some((owner, name, subpath)) = parse_forge_repo(repo) else {
+        return Err(PurlError::InvalidBackend {
+            tool: tool_name.to_string(),
+            backend: backend.to_string(),
+            reason: "expected `owner/repo` format".to_string(),
+        });
+    };
+
+    let vcs_url = format!("https://gitlab.com/{owner}/{name}");
+    Ok(PackageUrl {
+        pkg_type: "generic".to_string(),
+        namespace: None,
+        name: percent_encode(name),
+        version: version.to_string(),
+        qualifiers: vec![("vcs_url".to_string(), vcs_url)],
+        subpath: subpath.map(str::to_string),
     })
 }
 
@@ -303,8 +412,8 @@ fn map_golang(
     backend: &str,
     version: &str,
 ) -> Result<PackageUrl, PurlError> {
-    let module = module.trim().trim_matches('/');
-    if module.is_empty() {
+    let trimmed = module.trim();
+    if trimmed.is_empty() {
         return Err(PurlError::InvalidBackend {
             tool: tool_name.to_string(),
             backend: backend.to_string(),
@@ -312,9 +421,26 @@ fn map_golang(
         });
     }
 
-    let (namespace, name) = match module.rsplit_once('/') {
+    if trimmed.starts_with('/')
+        || trimmed.ends_with('/')
+        || trimmed.chars().any(char::is_whitespace)
+        || trimmed.split('/').any(str::is_empty)
+    {
+        return Err(PurlError::InvalidBackend {
+            tool: tool_name.to_string(),
+            backend: backend.to_string(),
+            reason: format!("invalid go module path `{trimmed}`"),
+        });
+    }
+
+    let (module_path, subpath) = match trimmed.rsplit_once("/cmd/") {
+        Some((mod_part, rest)) => (mod_part, Some(format!("cmd/{rest}"))),
+        None => (trimmed, None),
+    };
+
+    let (namespace, name) = match module_path.rsplit_once('/') {
         Some((ns, n)) if !ns.is_empty() && !n.is_empty() => (Some(ns.to_string()), n.to_string()),
-        _ => (None, module.to_string()),
+        _ => (None, module_path.to_string()),
     };
 
     Ok(PackageUrl {
@@ -323,8 +449,100 @@ fn map_golang(
         name,
         version: version.to_string(),
         qualifiers: Vec::new(),
-        subpath: None,
+        subpath,
     })
+}
+
+/// Strips embedded URL userinfo (`user:pass@`) and sensitive query parameters
+/// case-insensitively while preserving non-sensitive query parameters and fragments.
+#[must_use]
+pub fn redact_url_credentials(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+
+    let (before_frag, fragment) = match trimmed.split_once('#') {
+        Some((before, frag)) => (before, Some(frag)),
+        None => (trimmed, None),
+    };
+    let (base, query) = match before_frag.split_once('?') {
+        Some((b, q)) => (b, Some(q)),
+        None => (before_frag, None),
+    };
+
+    let sanitized_base = if let Some((scheme, rest)) = base.split_once("://")
+        && !scheme.is_empty()
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    {
+        let (authority, path) = match rest.split_once('/') {
+            Some((auth, p)) => (auth, Some(p)),
+            None => (rest, None),
+        };
+        let host = authority
+            .rsplit_once('@')
+            .map(|(_, h)| h)
+            .unwrap_or(authority);
+        match path {
+            Some(p) => format!("{scheme}://{host}/{p}"),
+            None => format!("{scheme}://{host}"),
+        }
+    } else {
+        base.to_string()
+    };
+
+    let mut out = sanitized_base;
+    if let Some(q) = query {
+        let kept: Vec<&str> = q
+            .split('&')
+            .filter(|pair| !pair.is_empty())
+            .filter(|pair| {
+                let key = pair.split_once('=').map(|(k, _)| k).unwrap_or(pair);
+                !is_sensitive_query_param(key)
+            })
+            .collect();
+        if !kept.is_empty() {
+            out.push('?');
+            out.push_str(&kept.join("&"));
+        }
+    }
+    if let Some(frag) = fragment {
+        out.push('#');
+        out.push_str(frag);
+    }
+    out
+}
+
+fn is_sensitive_query_param(key: &str) -> bool {
+    matches!(
+        key.trim().to_ascii_lowercase().as_str(),
+        "token"
+            | "access_token"
+            | "auth"
+            | "authorization"
+            | "key"
+            | "api_key"
+            | "apikey"
+            | "sig"
+            | "signature"
+            | "password"
+            | "passwd"
+            | "secret"
+            | "client_secret"
+            | "private_token"
+            | "job_token"
+            | "id_token"
+            | "refresh_token"
+            | "session_token"
+            | "x-amz-signature"
+            | "x-amz-credential"
+            | "x-amz-security-token"
+            | "awsaccesskeyid"
+            | "x-goog-signature"
+            | "x-goog-credential"
+    )
 }
 
 /// Percent-encodes a string according to RFC 3986 unreserved characters (`A-Za-z0-9-._~`).
@@ -441,6 +659,174 @@ mod tests {
                 .unwrap()
                 .to_string(),
             "pkg:github/owner/repo@1.0.0#cmd/my%20tool"
+        );
+    }
+
+    #[test]
+    fn maps_gem_dotnet_gitlab_and_go_cmd_backends() {
+        assert_eq!(
+            backend_to_purl("gem:rubocop", "gem:rubocop", "1.75.0", None)
+                .unwrap()
+                .to_string(),
+            "pkg:gem/rubocop@1.75.0"
+        );
+        assert_eq!(
+            backend_to_purl("gem:active_support", "active_support", "8.0.0", None)
+                .unwrap()
+                .to_string(),
+            "pkg:gem/active_support@8.0.0"
+        );
+        assert_eq!(
+            backend_to_purl("dotnet:dotnet-ef", "dotnet:dotnet-ef", "9.0.0", None)
+                .unwrap()
+                .to_string(),
+            "pkg:nuget/dotnet-ef@9.0.0"
+        );
+        assert_eq!(
+            backend_to_purl(
+                "dotnet:Microsoft.EntityFrameworkCore.Design",
+                "ef",
+                "9.0.1",
+                None
+            )
+            .unwrap()
+            .to_string(),
+            "pkg:nuget/Microsoft.EntityFrameworkCore.Design@9.0.1"
+        );
+        assert_eq!(
+            backend_to_purl("gitlab:inkscape/inkscape", "inkscape", "1.4.0", None)
+                .unwrap()
+                .to_string(),
+            "pkg:generic/inkscape@1.4.0?vcs_url=https%3A%2F%2Fgitlab.com%2Finkscape%2Finkscape"
+        );
+        assert_eq!(
+            backend_to_purl(
+                "gitlab:MyOrg/MyTool/bin/my cli",
+                "my-cli",
+                "2.1.0",
+                Some("https://gitlab.com/MyOrg/MyTool/-/releases/v2.1.0/downloads/my-cli.tar.gz")
+            )
+            .unwrap()
+            .to_string(),
+            "pkg:generic/MyTool@2.1.0?vcs_url=https%3A%2F%2Fgitlab.com%2FMyOrg%2FMyTool#bin/my%20cli"
+        );
+        assert_eq!(
+            backend_to_purl("go:github.com/foo/bar/cmd/baz", "baz", "1.2.3", None)
+                .unwrap()
+                .to_string(),
+            "pkg:golang/github.com/foo/bar@1.2.3#cmd/baz"
+        );
+        assert_eq!(
+            backend_to_purl("go:mvdan.cc/sh/v3/cmd/shfmt", "shfmt", "3.11.0", None)
+                .unwrap()
+                .to_string(),
+            "pkg:golang/mvdan.cc/sh/v3@3.11.0#cmd/shfmt"
+        );
+        assert_eq!(
+            backend_to_purl("go:github.com/cmd/foo/cmd/bar/sub", "bar", "0.9.0", None)
+                .unwrap()
+                .to_string(),
+            "pkg:golang/github.com/cmd/foo@0.9.0#cmd/bar/sub"
+        );
+        assert_eq!(
+            backend_to_purl("go:github.com/junegunn/fzf", "fzf", "0.60.0", None)
+                .unwrap()
+                .to_string(),
+            "pkg:golang/github.com/junegunn/fzf@0.60.0"
+        );
+        assert_eq!(
+            backend_to_purl("go:gotest", "gotest", "1.0.0", None)
+                .unwrap()
+                .to_string(),
+            "pkg:golang/gotest@1.0.0"
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_backend_inputs() {
+        let invalid_cases = [
+            ("gem:", "gem"),
+            ("gem:   ", "gem"),
+            ("gem:org/repo", "gem"),
+            ("gem:bad name", "gem"),
+            ("dotnet:", "dotnet"),
+            ("dotnet:   ", "dotnet"),
+            ("dotnet:org/pkg", "dotnet"),
+            ("dotnet:bad name", "dotnet"),
+            ("gitlab:", "gitlab"),
+            ("gitlab:onlyowner", "gitlab"),
+            ("gitlab:/repo", "gitlab"),
+            ("gitlab:owner/", "gitlab"),
+            ("gitlab:owner//repo", "gitlab"),
+            ("gitlab:owner name/repo", "gitlab"),
+            ("gitlab:https://gitlab.com/owner/repo", "gitlab"),
+            ("go:", "go"),
+            ("go:   ", "go"),
+            ("go:/github.com/foo/bar", "go"),
+            ("go:github.com/foo/bar/", "go"),
+            ("go:github.com/foo/bar/cmd/", "go"),
+            ("go:github.com//bar", "go"),
+            ("go:github.com/foo bar", "go"),
+        ];
+
+        for (backend, tool_name) in invalid_cases {
+            let err = backend_to_purl(backend, tool_name, "1.0.0", None).unwrap_err();
+            assert!(
+                matches!(err, PurlError::InvalidBackend { .. }),
+                "expected InvalidBackend for `{backend}`, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn redacts_credentials_in_urls_and_generic_download_url_purls() {
+        assert_eq!(
+            redact_url_credentials(
+                "https://user:secret@downloads.example.com:8443/tools/pkg.tar.gz?version=1.2&token=abc&X-Amz-Signature=sig123&X-Amz-Credential=cred&X-Amz-Security-Token=st&arch=x64#sha256"
+            ),
+            "https://downloads.example.com:8443/tools/pkg.tar.gz?version=1.2&arch=x64#sha256"
+        );
+        assert_eq!(
+            redact_url_credentials(
+                "https://ghp_token@artifacts.example.com/file.zip?ACCESS_TOKEN=a&Api_Key=b&APIKEY=c&Auth=d&Key=e&Sig=f&Signature=g&Password=h&Secret=i"
+            ),
+            "https://artifacts.example.com/file.zip"
+        );
+        assert_eq!(
+            redact_url_credentials("https://token@example.com?token=only&keep=yes"),
+            "https://example.com?keep=yes"
+        );
+        assert_eq!(
+            redact_url_credentials(
+                "https://example.com/tool.tgz?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=deadbeef"
+            ),
+            "https://example.com/tool.tgz?X-Amz-Algorithm=AWS4-HMAC-SHA256"
+        );
+
+        let generic_purl = backend_to_purl(
+            "core:node",
+            "node",
+            "26.13.1",
+            Some("https://user:pass@nodejs.org/dist/node.tar.gz?token=secret&mirror=eu"),
+        )
+        .unwrap()
+        .to_string();
+        assert_eq!(
+            generic_purl,
+            "pkg:generic/node@26.13.1?download_url=https%3A%2F%2Fnodejs.org%2Fdist%2Fnode.tar.gz%3Fmirror%3Deu"
+        );
+
+        let ubi_url_purl = backend_to_purl(
+            "ubi:https://user:pass@example.com/tool.tar.gz?api_key=secret&os=linux",
+            "tool",
+            "1.0.0",
+            None,
+        )
+        .unwrap()
+        .to_string();
+        assert_eq!(
+            ubi_url_purl,
+            "pkg:generic/tool@1.0.0?download_url=https%3A%2F%2Fexample.com%2Ftool.tar.gz%3Fos%3Dlinux"
         );
     }
 }
