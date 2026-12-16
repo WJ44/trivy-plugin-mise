@@ -532,21 +532,30 @@ inspects top-level `components[]`):
 
 [`jdx/mise`](https://github.com/jdx/mise) v2026.12.9+ provides a built-in
 `mise sbom` command that outputs CycloneDX 1.6 JSON for configured tools.
-`trivy-plugin-mise` maintains parity with `mise sbom`'s PURL mappings (`gem:`,
-`dotnet:`, `gitlab:`, `go:` `/cmd/` subpaths), forge `vcs` and SLSA
-`attestation` external references, and URL credential redaction, while staying
-pure-filesystem and complementary in scope (see
-[Decision 002](../decisions/002-pure-filesystem-vs-mise-sbom.md)):
+`trivy-plugin-mise` adopts `mise sbom`-style PURL coverage (`gem:`, `dotnet:`,
+`gitlab:`, `go:` `/cmd/` module splitting), forge `vcs` and SLSA `attestation`
+external references, and URL credential redaction, while staying pure-filesystem
+and complementary in scope (see
+[Decision 002](../decisions/002-pure-filesystem-vs-mise-sbom.md)). Intentional
+differences reflect `trivy-plugin-mise`'s lockfile-first model: it preserves
+`#cmd/<rest>` subpaths on `go:` tools (where `mise sbom` strips `/cmd/...` and
+omits single-segment Go tool PURLs), uses `vcs_url=https://gitlab.com/...` with
+optional `#<subpath>` for `gitlab:` (where `mise sbom` emits `git+https://...`
+and treats subgroups as repo paths), emits explicit `@<version>` strings without
+`v` tag prefixes, retains `ubi:` support for existing lockfiles (removed in
+`mise` v2026.12), and keeps `core:*` tools on `pkg:generic/` (whereas
+`mise sbom` maps `go`, `node`, `python`, `deno`, `bun`, and `erlang` to upstream
+GitHub/generic PURLs and omits PURLs for `core:rust` or `http:`):
 
-| Capability                             | Native `mise sbom`                        | `trivy-plugin-mise`                                                                |
-| -------------------------------------- | ----------------------------------------- | ---------------------------------------------------------------------------------- |
-| **CycloneDX spec version**             | `1.6`                                     | `1.7`                                                                              |
-| **Product BOM + `formulation[]` MBOM** | Toolchain-only `components[]`             | Merges `trivy fs` runtime `components[]` with toolchain `formulation[]` (default)  |
-| **Transitive sidecar lockfiles**       | No (`mise`-configured tools only)         | Yes (`aube-lock.yaml`, `uv.lock`, `pnpm-lock.yaml`, `Cargo.lock`) + SHA-256 verify |
-| **Vulnerability & license scanning**   | No (SBOM emission only)                   | Yes (`scan`: `repo`, `toolchain`, and opt-in `gobinary` tiers)                     |
-| **Runtime `mise` / `mise trust`**      | Required (`mise` evaluates workspace)     | Not required for `sbom` or `scan` Tiers 1–2 (pure-filesystem)                      |
-| **Global / monorepo `mise` context**   | Yes (native `mise` config & `--monorepo`) | Repository-scoped configs/lockfiles (`--include-local` opt-in)                     |
-| **PURL, `vcs`, `attestation`, redact** | Built-in                                  | Parity on PURLs, `vcs`, SLSA `attestation`, and credential redaction               |
+| Capability                             | Native `mise sbom`                                                  | `trivy-plugin-mise`                                                                                       |
+| -------------------------------------- | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| **CycloneDX spec version**             | `1.6`                                                               | `1.7`                                                                                                     |
+| **Product BOM + `formulation[]` MBOM** | Toolchain-only `components[]`                                       | Merges `trivy fs` runtime `components[]` with toolchain `formulation[]` (default)                         |
+| **Transitive sidecar lockfiles**       | No (`mise`-configured tools only)                                   | Yes (`aube-lock.yaml`, `uv.lock`, `pnpm-lock.yaml`, `Cargo.lock`) + SHA-256 verify                        |
+| **Vulnerability & license scanning**   | No (SBOM emission only)                                             | Yes (`scan`: `repo`, `toolchain`, and opt-in `gobinary` tiers)                                            |
+| **Runtime `mise` / `mise trust`**      | Required (`mise` evaluates workspace; untrusted omits lock URLs)    | Not required for `sbom` or `scan` Tiers 1–2 (pure-filesystem)                                             |
+| **Global / monorepo `mise` context**   | Yes (native `mise` config & `--monorepo`, `--no-global` to exclude) | Repository-scoped configs/lockfiles (`--include-local` opt-in)                                            |
+| **PURL, `vcs`, `attestation`, redact** | Built-in (`packslip` & core subset; omits `core:rust` / `http:`)    | Aligned ecosystem PURLs (`#cmd/` & `ubi:` preserved; `core:*` generic), `vcs`, SLSA `attestation`, redact |
 
 **When to use which:**
 

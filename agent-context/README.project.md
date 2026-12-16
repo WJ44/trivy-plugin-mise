@@ -68,8 +68,8 @@ generation and vulnerability scanning.
   `trivy-plugin-mise` remains pure-filesystem (no `mise` binary or `mise trust`
   required for `sbom`), emits CycloneDX 1.7 `formulation[]` MBOMs alongside
   `trivy fs`, extracts `.mise/locks/` transitive dependencies, and runs
-  multi-tier vulnerability/license scans while matching `mise sbom` on PURLs,
-  `vcs`/SLSA references, and URL credential redaction—see
+  multi-tier vulnerability/license scans while aligning with `mise sbom` on
+  ecosystem PURLs, `vcs`/SLSA references, and URL credential redaction—see
   [Comparison with `mise sbom`](docs/usage.md#comparison-with-mise-sbom) and
   [Decision 002](decisions/002-pure-filesystem-vs-mise-sbom.md).
 

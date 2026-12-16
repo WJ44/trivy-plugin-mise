@@ -26,9 +26,10 @@ requirements:
    environments without requiring a `mise` binary or `mise trust`.
 
 At the same time, `mise sbom` introduced useful CycloneDX conventions—broader
-backend-to-PURL mappings (`gem:`, `dotnet:`, `gitlab:`, `go:` `/cmd/` subpaths),
-`vcs` and SLSA `attestation` external references, and credential redaction on
-emitted download URLs—that improve SBOM quality and ecosystem compatibility.
+backend-to-PURL coverage (`gem:`, `dotnet:`, `gitlab:`, `go:` `/cmd/` module
+splitting), `vcs` and SLSA `attestation` external references, and credential
+redaction on emitted download URLs—that improve SBOM quality and ecosystem
+compatibility.
 
 ## Decision
 
@@ -46,7 +47,10 @@ reference, and URL credential-redaction parity with `mise sbom`.
     URL redaction.
   - _Cons:_ Requires maintaining backend-to-PURL mappings and `mise.lock` schema
     updates in Rust; omits `mise`-runtime-only global or monorepo resolution
-    outside repository config/lockfile layouts.
+    outside repository config/lockfile layouts. Intentionally preserves
+    lockfile-oriented PURLs (`pkg:generic/` for `core:*` and `packslip:`, `ubi:`
+    compatibility for older lockfiles, `#cmd/<rest>` subpaths on `go:`, and
+    `https://gitlab.com/...` `vcs_url` + `#<subpath>` on `gitlab:`).
   - _Outcome:_ **Chosen.**
 - **Delegate `sbom` discovery to a `mise sbom` subprocess:**
   - _Pros:_ Avoids maintaining backend-to-PURL and `mise.lock` parsing in this
@@ -54,8 +58,9 @@ reference, and URL credential-redaction parity with `mise sbom`.
   - _Cons:_ Adds a mandatory `mise >= v2026.12.9` binary and `mise trust`
     prerequisite to `sbom`; `mise sbom` emits CycloneDX 1.6 without
     `formulation[]` merging or sidecar transitive extraction, so post-processing
-    and `trivy fs` orchestration would still be required; risks leaking global
-    or untrusted workspace state unless heavily isolated.
+    and `trivy fs` orchestration would still be required; includes global/env
+    tools unless `--no-global` is passed, and prompts for trust or silently
+    drops lockfile URLs and provenance in untrusted workspaces unless isolated.
   - _Outcome:_ **Rejected.**
 - **Hybrid runtime detection (`mise sbom` when installed, filesystem
   fallback):**
