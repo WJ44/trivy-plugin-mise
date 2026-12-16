@@ -42,11 +42,13 @@ RELEASE_EXCLUDED_PATHS = (
     ".agents/",
     ".claude/",
     ".mcp.json",
+    ".vibe/",
     "hooks/",
     ".github/ISSUE_TEMPLATE/agent_proposal.md",
     ".github/PULL_REQUEST_TEMPLATE/agent.md",
     ".github/labels.json",
     "bin/harness.py",
+    "bin/prune-worktrees.py",
     "bin/sync-labels",
     "bin/wait-pr-checks",
     ".harness.json",
@@ -337,12 +339,12 @@ def validate_agents_budget(repo_root: Path, errors: list[str]) -> None:
     if line_count > MAX_AGENTS_LINES:
         errors.append(
             f"AGENTS.md: {line_count} lines exceeds the < 200-line always-on startup budget; "
-            "move detailed rules to agent-context/ and re-render via bin/harness.py render"
+            "move detailed rules to agent-context/ and re-render via mise run render"
         )
     if byte_count > MAX_AGENTS_BYTES:
         errors.append(
             f"AGENTS.md: {byte_count} bytes exceeds the {MAX_AGENTS_BYTES:,}-byte always-on startup budget; "
-            "move detailed rules to agent-context/ and re-render via bin/harness.py render"
+            "move detailed rules to agent-context/ and re-render via mise run render"
         )
 
 
