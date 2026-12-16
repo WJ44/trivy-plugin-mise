@@ -6,7 +6,7 @@
 #     "mdit-py-plugins==0.7.0",
 # ]
 # ///
-"""Validate the rumdl Markdown gaps: AGENTS.md budget, *.project.md links, and cross-file anchors."""
+"""Validate the rumdl Markdown gaps: AGENTS.md budget, *.project.md links, cross-file anchors, and downstream link boundaries."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ import re
 import subprocess
 import sys
 import urllib.parse
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from markdown_it import MarkdownIt
 from mdit_py_plugins.footnote import footnote_plugin
@@ -50,8 +50,92 @@ RELEASE_EXCLUDED_PATHS = (
     "bin/harness.py",
     "bin/prune-worktrees.py",
     "bin/sync-labels",
+    "bin/validate-firewall-groups.py",
     "bin/wait-pr-checks",
     ".harness.json",
+)
+
+# Keep aligned with HARNESS_OWNED_DIRS, HARNESS_OWNED_FILES, and PROJECT_SEED_FILES
+# in bin/harness.py for standalone release-mode validation.
+HARNESS_OWNED_DIRS = (
+    "decisions/harness",
+    "agent-context/harness",
+    "docs/harness",
+    "hooks",
+    "bin",
+    "templates",
+    ".config/mise",
+)
+
+HARNESS_OWNED_FILES = (
+    "AGENTS.template.md",
+    "README.template.md",
+    "CLAUDE.md",
+    ".agents/hooks.json",
+    ".agents/plugins/context7/mcp_config.json",
+    ".agents/plugins/context7/plugin.json",
+    ".claude/settings.json",
+    ".vibe/config.toml",
+    ".vibe/hooks.toml",
+    ".vibe/agents/fast.toml",
+    ".vibe/agents/mid.toml",
+    ".vibe/agents/flagship.toml",
+    ".commitlintrc.json",
+    ".editorconfig",
+    ".gitattributes",
+    ".github/ISSUE_TEMPLATE/agent_proposal.md",
+    ".github/ISSUE_TEMPLATE/bug_report.md",
+    ".github/ISSUE_TEMPLATE/config.yml",
+    ".github/ISSUE_TEMPLATE/decision.md",
+    ".github/ISSUE_TEMPLATE/feature_request.md",
+    ".github/PULL_REQUEST_TEMPLATE/agent.md",
+    ".github/PULL_REQUEST_TEMPLATE/pull_request_template.md",
+    ".github/labels.json",
+    ".github/workflows/ci.yml",
+    ".github/workflows/release-please.yml",
+    ".gitignore",
+    ".lefthookrc",
+    ".mcp.json",
+    ".prettierignore",
+    ".prettierrc.json",
+    ".rumdl.toml",
+    "lefthook.yml",
+    "renovate.json",
+    "trivy.yaml",
+)
+
+PROJECT_SEED_FILES = (".trivyignore.yaml",)
+
+# Project-owned files scaffolded or rendered during `bin/harness.py init`
+# (see RENDER_TARGETS, HARNESS_META_FILE, and prepare_downstream_project_files).
+DOWNSTREAM_SCAFFOLD_FILES = (
+    ".harness.json",
+    ".release-please-manifest.json",
+    "AGENTS.md",
+    "README.md",
+    "agent-context/AGENTS.project.md",
+    "agent-context/README.project.md",
+    "agent-context/memory/MEMORY.md",
+    "decisions/README.md",
+    "release-please-config.json",
+)
+
+_HARNESS_OWNED_DIR_SET = frozenset(d.rstrip("/") for d in HARNESS_OWNED_DIRS)
+_HARNESS_OWNED_DIR_PREFIXES = tuple(f"{d.rstrip('/')}/" for d in HARNESS_OWNED_DIRS)
+_HARNESS_OWNED_FILE_SET = frozenset(HARNESS_OWNED_FILES)
+
+_DOWNSTREAM_EXACT_FILES = frozenset(
+    (*HARNESS_OWNED_FILES, *PROJECT_SEED_FILES, *DOWNSTREAM_SCAFFOLD_FILES)
+)
+_DOWNSTREAM_ANCESTOR_DIRS = frozenset(
+    parent.as_posix()
+    for p in (
+        *HARNESS_OWNED_DIRS,
+        *HARNESS_OWNED_FILES,
+        *PROJECT_SEED_FILES,
+        *DOWNSTREAM_SCAFFOLD_FILES,
+    )
+    for parent in PurePosixPath(p.rstrip("/")).parents
 )
 
 SKIPPED_ROOT_DIRS = frozenset({"templates"})
@@ -187,6 +271,31 @@ def is_skipped_source(rel_path: str) -> bool:
     return rel_path in SKIPPED_FILES
 
 
+def is_harness_owned_path(rel_path: str) -> bool:
+    """Return True when `rel_path` is synced downstream by `bin/harness.py`."""
+    if rel_path.startswith("/"):
+        return False
+    normalized = rel_path.rstrip("/")
+    return (
+        normalized in _HARNESS_OWNED_FILE_SET
+        or normalized in _HARNESS_OWNED_DIR_SET
+        or normalized.startswith(_HARNESS_OWNED_DIR_PREFIXES)
+    )
+
+
+def is_downstream_target(rel_path: str) -> bool:
+    """Return True when `rel_path` is synced or scaffolded in downstream repos."""
+    if rel_path.startswith("/"):
+        return False
+    normalized = rel_path.rstrip("/") or "."
+    return (
+        normalized in _DOWNSTREAM_EXACT_FILES
+        or normalized in _HARNESS_OWNED_DIR_SET
+        or normalized.startswith(_HARNESS_OWNED_DIR_PREFIXES)
+        or normalized in _DOWNSTREAM_ANCESTOR_DIRS
+    )
+
+
 def _is_ignored_destination(dest: str) -> bool:
     """Return True for external URLs, empty targets, or template placeholders."""
     stripped = dest.strip()
@@ -246,6 +355,7 @@ def validate_file_links(
         return
 
     project_fragment = _is_project_fragment(rel_source, source_file)
+    harness_owned = is_harness_owned_path(rel_source)
 
     for lineno, raw_dest in extract_markdown_links(text):
         dest = raw_dest.strip()
@@ -256,10 +366,10 @@ def validate_file_links(
         path_part, _, _ = path_and_query.partition("?")
 
         # Same-file `#heading` anchors are validated by `rumdl` (MD051) everywhere,
-        # and fragmentless relative links in normal files are validated by `rumdl` (MD057).
+        # and fragmentless relative links in non-harness files are validated by `rumdl` (MD057).
         if not path_part:
             continue
-        if not project_fragment and not fragment:
+        if not project_fragment and not harness_owned and not fragment:
             continue
 
         target_path = _resolve_target_path(
@@ -272,11 +382,22 @@ def validate_file_links(
             )
             continue
 
+        rel_target = display_path(target_path, repo_root)
+        if harness_owned and not is_downstream_target(rel_target):
+            errors.append(
+                f"{rel_source}:{lineno}: harness-owned file links to upstream-only path "
+                f"'{rel_target}' (not synced to downstream repos; use backticks or link "
+                "to a harness-owned target)"
+            )
+            continue
+
+        if not project_fragment and not fragment:
+            continue
+
         if not target_path.exists():
             if not project_fragment:
                 # `rumdl` (MD057) owns missing-file reporting on non-fragment files.
                 continue
-            rel_target = display_path(target_path, repo_root)
             if is_unhydrated_release_target(repo_root, rel_target, release_mode):
                 continue
             errors.append(
@@ -458,8 +579,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             "Validate the rumdl Markdown gaps offline: AGENTS.md always-on startup "
-            "budget, agent-context/*.project.md root-relative links, and cross-file "
-            "#heading anchors."
+            "budget, agent-context/*.project.md root-relative links, cross-file "
+            "#heading anchors, and harness-owned -> upstream-only links."
         )
     )
     parser.add_argument(

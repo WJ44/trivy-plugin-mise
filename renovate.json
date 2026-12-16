@@ -1,4 +1,62 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["github>WJ44/harness//renovate-baseline"]
+  "extends": ["config:best-practices", ":semanticCommitTypeAll(chore)"],
+  "labels": ["chore"],
+  "ignorePaths": [
+    "**/node_modules/**",
+    "**/bower_components/**",
+    "**/vendor/**",
+    "**/examples/**",
+    "**/__tests__/**",
+    "**/test/**",
+    "**/tests/**",
+    "**/__fixtures__/**",
+    "**/.mise/**",
+    "**/.config/mise/locks/**",
+    ".config/mise/**",
+    ".github/workflows/ci.yml",
+    ".github/workflows/release-please.yml"
+  ],
+  "rebaseWhen": "auto",
+  "packageRules": [
+    {
+      "description": "Group GitHub Actions workflow updates",
+      "matchManagers": ["github-actions"],
+      "groupName": "github-actions",
+      "groupSlug": "github-actions"
+    },
+    {
+      "description": "Skip PEP 723 dependency updates on harness-owned bin/ scripts",
+      "matchManagers": ["pep723"],
+      "matchFileNames": ["bin/*.py"],
+      "enabled": false
+    },
+    {
+      "description": "Skip Renovate updates on harness-owned GitHub Actions workflows",
+      "matchManagers": ["github-actions"],
+      "matchFileNames": [
+        ".github/workflows/ci.yml",
+        ".github/workflows/release-please.yml"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Skip Renovate updates and lockfile maintenance on harness-owned .config/mise files",
+      "matchManagers": ["mise"],
+      "matchFileNames": [".config/mise/**"],
+      "enabled": false,
+      "lockFileMaintenance": {
+        "enabled": false
+      }
+    },
+    {
+      "description": "Apply cooldown period to non-major updates to prevent zero-day supply chain issues",
+      "matchUpdateTypes": ["minor", "patch", "pin", "digest"],
+      "minimumReleaseAge": "3 days"
+    }
+  ],
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": ["before 5am on monday"]
+  }
 }

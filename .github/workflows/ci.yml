@@ -51,6 +51,12 @@ jobs:
           RUMDL_OUTPUT_FORMAT: github
         run: mise run lint-check
 
+      - name: Render check
+        if: >-
+          hashFiles('bin/harness.py') != '' && hashFiles('AGENTS.template.md')
+          != ''
+        run: mise run render-check
+
   scan:
     name: SBOM and security scan
     runs-on: >-

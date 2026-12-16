@@ -168,7 +168,9 @@ lint:
     - &firewall_groups_job
       name: firewall-groups
       glob: "{host/firewall-rules/*.json,.huddle/firewall-rules/*.json,./host/firewall-rules/*.json,./.huddle/firewall-rules/*.json}"
-      run: bin/validate-firewall-groups.py {files}
+      run: >-
+        if [ -f bin/validate-firewall-groups.py ]; then
+        bin/validate-firewall-groups.py {files}; fi
     - &tombi_lint_job
       name: tombi
       glob: "*.toml"

@@ -15,7 +15,7 @@ shellcheck = "0.12.0"
 trivy = "0.77.0"
 uv = "0.13.15"
 ripgrep = "16.0.0"
-yq = "4.54.3"
+yq = "4.55.1"
 "github:newren/git-filter-repo" = "2.47.0"
 "aqua:rvben/rumdl" = "0.4.2"
 "github:WJ44/trivy-plugin-mise" = "1.5.0"
@@ -66,10 +66,39 @@ description = "Scan repository and toolchain for vulnerabilities and licenses"
 run = "trivy-plugin-mise scan"
 lock = "trivy-scan"
 
+# Guard against missing bin/harness.py (release-excluded in unhydrated release checkouts).
 [tasks.render]
 description = "Render AGENTS.md and README.md from templates and project files"
-run = "uv run --script bin/harness.py render"
+run = '''
+#!/usr/bin/env sh
+set -eu
+if [ -f bin/harness.py ]; then
+  exec uv run --script bin/harness.py render "$@"
+fi
+if [ -f .gitignore ] &&
+  grep -qxF "# --- harness:release:start ---" .gitignore 2>/dev/null &&
+  grep -qxF "# --- harness:release:end ---" .gitignore 2>/dev/null; then
+  echo "Cannot render in an unhydrated release-mode checkout: bin/harness.py is absent. Hydrate from a harness checkout first (<harness>/bin/harness.py init .)." >&2
+  exit 1
+fi
+echo "Error: bin/harness.py not found." >&2
+exit 1
+'''
 
 [tasks.render-check]
 description = "Check if AGENTS.md and README.md are in sync with templates (exit non-zero if stale)"
-run = "uv run --script bin/harness.py render --check"
+run = '''
+#!/usr/bin/env sh
+set -eu
+if [ -f bin/harness.py ]; then
+  exec uv run --script bin/harness.py render --check "$@"
+fi
+if [ -f .gitignore ] &&
+  grep -qxF "# --- harness:release:start ---" .gitignore 2>/dev/null &&
+  grep -qxF "# --- harness:release:end ---" .gitignore 2>/dev/null; then
+  echo "Skipping render-check: bin/harness.py is absent in this unhydrated release-mode checkout."
+  exit 0
+fi
+echo "Error: bin/harness.py not found." >&2
+exit 1
+'''
