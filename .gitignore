@@ -20,11 +20,13 @@ sbom.cdx.json
 /.agents/
 /.claude/
 /.mcp.json
+/.vibe/
 /hooks/
 /.github/ISSUE_TEMPLATE/agent_proposal.md
 /.github/PULL_REQUEST_TEMPLATE/agent.md
 /.github/labels.json
 /bin/harness.py
+/bin/prune-worktrees.py
 /bin/sync-labels
 /bin/wait-pr-checks
 /.harness.json
