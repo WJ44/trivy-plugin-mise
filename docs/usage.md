@@ -323,12 +323,14 @@ tools:
   `mise` configuration files keep all lockfile entries and sidecar directories
   without warnings.
 
-### `mise.lock` Parsing (`lockfile_version = 3`, `4`, and `5`)
+### `mise.lock` Parsing (`lockfile_version = 3`, `4`, `5`, and `6`)
 
 `trivy-plugin-mise` parses every discovered (or `--mise-lock`-configured)
-lockfile. It supports `lockfile_version = 3`, `4`, and `5` (returning an error
-on unsupported lockfile versions) and supports both single-table
+lockfile. It supports `lockfile_version = 3`, `4`, `5`, and `6` (returning an
+error on unsupported lockfile versions) and supports both single-table
 (`[tools.<name>]`) and array-of-tables (`[[tools.<name>]]`) tool definitions.
+Top-level `[[skills.<name>]]` entries introduced in `lockfile_version = 6` are
+currently ignored for SBOM emission.
 
 Each locked tool entry is normalized into a CycloneDX `application` component
 using its effective backend (`tool.backend` when present, or the

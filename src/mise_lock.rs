@@ -6,13 +6,13 @@ use serde::{Deserialize, Deserializer};
 use thiserror::Error;
 
 /// Supported `mise.lock` format versions.
-pub const SUPPORTED_LOCKFILE_VERSIONS: &[u64] = &[3, 4, 5];
+pub const SUPPORTED_LOCKFILE_VERSIONS: &[u64] = &[3, 4, 5, 6];
 
 /// Latest supported `mise.lock` format version.
 ///
 /// Prefer [`SUPPORTED_LOCKFILE_VERSIONS`] when checking whether a lockfile
 /// version is supported.
-pub const SUPPORTED_LOCKFILE_VERSION: u64 = 5;
+pub const SUPPORTED_LOCKFILE_VERSION: u64 = 6;
 
 fn format_supported_versions() -> String {
     SUPPORTED_LOCKFILE_VERSIONS
@@ -45,7 +45,7 @@ pub enum MiseLockError {
     InvalidTool { tool: String, reason: String },
 }
 
-/// Parsed representation of a `mise.lock` file (`lockfile_version = 3`, `4`, or `5`).
+/// Parsed representation of a `mise.lock` file (`lockfile_version = 3`, `4`, `5`, or `6`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct MiseLock {
     pub lockfile_version: u64,
@@ -345,7 +345,7 @@ mod tests {
 
     #[test]
     fn rejects_unsupported_lockfile_version() {
-        for version in [0_u64, 2, 6] {
+        for version in [0_u64, 2, 7] {
             let content = format!("lockfile_version = {version}\n");
             let err = MiseLock::from_str(&content).unwrap_err();
             assert!(
@@ -355,7 +355,7 @@ mod tests {
             assert_eq!(
                 err.to_string(),
                 format!(
-                    "unsupported mise.lock lockfile_version {version} (supported versions: 3, 4, 5)"
+                    "unsupported mise.lock lockfile_version {version} (supported versions: 3, 4, 5, 6)"
                 )
             );
         }
@@ -363,7 +363,7 @@ mod tests {
 
     #[test]
     fn accepts_supported_lockfile_versions() {
-        for version in [3_u64, 4, 5] {
+        for version in [3_u64, 4, 5, 6] {
             let content = format!(
                 r#"
 lockfile_version = {version}
@@ -711,6 +711,77 @@ provenance = { repository = "github.com/sigstore/sigstore-js" }
             Some(PackageProvenance {
                 repository: "github.com/sigstore/sigstore-js".to_string(),
             })
+        );
+    }
+
+    #[test]
+    fn parses_v6_with_skills_and_ignores_them() {
+        let content = r#"
+lockfile_version = 6
+
+[[skills.agent-skills]]
+source = "github:example/agent-skills"
+path = "skills/review"
+ref = "main"
+commit = "0123456789abcdef0123456789abcdef01234567"
+checksum = "blake3:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+[[skills."release-notes"]]
+source = "github:example/release-skills"
+path = "skills/notes"
+version = "1.2.0"
+tag = "v1.2.0"
+commit = "89abcdef0123456789abcdef0123456789abcdef"
+checksum = "blake3:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+[[tools."npm:@sigstore/bundle"]]
+version = "3.1.0"
+backend = "npm:@sigstore/bundle"
+specifiers = ["3.1.0"]
+provenance = { repository = "github.com/sigstore/sigstore-js" }
+
+[[tools."npm:prettier"]]
+version = "3.10.1"
+aube = { path = ".mise/locks/npm-prettier/3.10.1", digest = "sha256:abc" }
+backend = "npm:prettier"
+specifiers = ["3.10.1"]
+
+[tools."npm:prettier".options]
+registry = "https://registry.npmjs.org"
+
+[tools."npm:prettier"."platforms.linux-x64"]
+checksum = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+"#;
+        let lock = MiseLock::from_str(content).unwrap();
+        assert_eq!(lock.lockfile_version, 6);
+        assert_eq!(lock.tools.len(), 2);
+        assert!(!lock.tools.contains_key("agent-skills"));
+        assert!(!lock.tools.contains_key("release-notes"));
+
+        let bundle = &lock.tools["npm:@sigstore/bundle"][0];
+        assert_eq!(bundle.version, "3.1.0");
+        assert_eq!(
+            bundle.provenance,
+            Some(PackageProvenance {
+                repository: "github.com/sigstore/sigstore-js".to_string(),
+            })
+        );
+
+        let prettier = &lock.tools["npm:prettier"][0];
+        assert_eq!(
+            prettier.sidecars["aube"],
+            SidecarLock {
+                path: ".mise/locks/npm-prettier/3.10.1".to_string(),
+                digest: Some("sha256:abc".to_string()),
+            }
+        );
+        assert_eq!(
+            prettier.options["registry"].as_str(),
+            Some("https://registry.npmjs.org")
+        );
+        assert_eq!(
+            prettier.platforms["linux-x64"].checksum.as_deref(),
+            Some("sha256:1111111111111111111111111111111111111111111111111111111111111111")
         );
     }
 }

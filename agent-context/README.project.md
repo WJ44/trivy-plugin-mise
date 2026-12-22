@@ -38,7 +38,8 @@ generation and vulnerability scanning.
   are warned on `stderr` and omitted, while lockfile-only targets continue to
   work cleanly.
 - **`mise.lock` & Sidecar Lockfile Extraction:** Normalizes `mise.lock`
-  (`lockfile_version = 3`, `4`, and `5`) backends (`npm`, `pipx`/`python`,
+  (`lockfile_version = 3`, `4`, `5`, and `6`; `[[skills.<name>]]` entries in v6
+  are currently ignored for SBOM emission) backends (`npm`, `pipx`/`python`,
   `cargo`, `gem`, `dotnet`, `aqua`/`github`/`ubi`, `gitlab`, `go`, and generic
   tools) into standard Package URLs (PURLs) with platform checksums,
   credential-redacted download and SLSA attestation URLs, forge `vcs` external

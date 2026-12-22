@@ -875,6 +875,125 @@ fn sbom_succeeds_on_v5_lockfile_with_package_pins_and_sidecars() {
 }
 
 #[test]
+fn sbom_succeeds_on_v6_lockfile_with_skills_and_sidecars() {
+    let _guard = lock_trivy();
+    let tmp = TempDir::new().expect("create temp dir");
+    let project_dir = tmp.path().join("project");
+    fs::create_dir_all(&project_dir).unwrap();
+
+    // Start from the repo's harness lockfile & sidecars, upgrade header to lockfile_version = 6,
+    // and add v6 [[skills.<name>]] entries plus v4+ provenance.
+    copy_harness_mise_lock_as_root(&project_dir);
+    let raw = fs::read_to_string(project_dir.join("mise.lock")).unwrap();
+    let v6_lock = format!(
+        "{}\n[[skills.agent-skills]]\nsource = \"github:example/agent-skills\"\npath = \"skills/review\"\nref = \"main\"\ncommit = \"0123456789abcdef0123456789abcdef01234567\"\nchecksum = \"blake3:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n\n[[skills.\"release-notes\"]]\nsource = \"github:example/release-skills\"\npath = \"skills/notes\"\nversion = \"1.2.0\"\ntag = \"v1.2.0\"\ncommit = \"89abcdef0123456789abcdef0123456789abcdef\"\nchecksum = \"blake3:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"\n\n[[tools.\"npm:@sigstore/bundle\"]]\nversion = \"3.1.0\"\nbackend = \"npm:@sigstore/bundle\"\nspecifiers = [\"3.1.0\"]\nprovenance = {{ repository = \"github.com/sigstore/sigstore-js\" }}\n",
+        raw.replacen("lockfile_version = 3", "lockfile_version = 6", 1)
+    );
+    fs::write(project_dir.join("mise.lock"), v6_lock).unwrap();
+
+    // Formulation mode
+    let formulation_out = tmp.path().join("sbom-v6-formulation.cdx.json");
+    let output = bin()
+        .args([
+            "sbom",
+            "--platform",
+            "linux-x64",
+            "--output",
+            formulation_out.to_str().unwrap(),
+            project_dir.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run sbom on v6 lockfile");
+    assert!(
+        output.status.success(),
+        "sbom formulation mode failed on v6 lockfile: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let bom: Value = serde_json::from_str(&fs::read_to_string(&formulation_out).unwrap()).unwrap();
+    assert_valid_cyclonedx_1_7(&bom);
+    let formula_components = bom["formulation"][0]["components"]
+        .as_array()
+        .expect("formulation[0].components should be populated");
+    let bundle = formula_components
+        .iter()
+        .find(|c| c.get("purl").and_then(Value::as_str) == Some("pkg:npm/%40sigstore/bundle@3.1.0"))
+        .expect("v6 npm:@sigstore/bundle component should be present");
+    assert!(
+        bundle["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["name"] == "mise:provenance:repository"
+                && p["value"] == "github.com/sigstore/sigstore-js"),
+        "expected mise:provenance:repository property on @sigstore/bundle"
+    );
+    assert!(
+        !formula_components.iter().any(|c| {
+            let name = c.get("name").and_then(Value::as_str);
+            name == Some("agent-skills") || name == Some("release-notes")
+        }),
+        "[[skills.*]] entries must not be emitted in formulation components"
+    );
+
+    let trivy_formulation = Command::new("trivy")
+        .args(["sbom", "--quiet", formulation_out.to_str().unwrap()])
+        .output()
+        .expect("run trivy sbom on v6 formulation output");
+    assert!(
+        trivy_formulation.status.success(),
+        "trivy sbom failed on v6 formulation output: {}",
+        String::from_utf8_lossy(&trivy_formulation.stderr)
+    );
+
+    // Components mode
+    let components_out = tmp.path().join("sbom-v6-components.cdx.json");
+    let comp_output = bin()
+        .args([
+            "sbom",
+            "--mode",
+            "components",
+            "--platform",
+            "linux-x64",
+            "--output",
+            components_out.to_str().unwrap(),
+            project_dir.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run sbom --mode components on v6 lockfile");
+    assert!(
+        comp_output.status.success(),
+        "sbom components mode failed on v6 lockfile: {}",
+        String::from_utf8_lossy(&comp_output.stderr)
+    );
+
+    let comp_bom: Value =
+        serde_json::from_str(&fs::read_to_string(&components_out).unwrap()).unwrap();
+    assert_valid_cyclonedx_1_7(&comp_bom);
+    let top_components = comp_bom["components"].as_array().unwrap();
+    let comp_purls = collect_purls(top_components);
+    assert!(comp_purls.contains("pkg:npm/%40sigstore/bundle@3.1.0"));
+    assert!(comp_purls.contains(common::prettier_purl()));
+    assert!(
+        !top_components.iter().any(|c| {
+            let name = c.get("name").and_then(Value::as_str);
+            name == Some("agent-skills") || name == Some("release-notes")
+        }),
+        "[[skills.*]] entries must not be emitted in components mode"
+    );
+
+    let trivy_components = Command::new("trivy")
+        .args(["sbom", "--quiet", components_out.to_str().unwrap()])
+        .output()
+        .expect("run trivy sbom on v6 components output");
+    assert!(
+        trivy_components.status.success(),
+        "trivy sbom failed on v6 components output: {}",
+        String::from_utf8_lossy(&trivy_components.stderr)
+    );
+}
+
+#[test]
 fn sbom_discovers_this_repository_layered_config_mise_and_root_layout() {
     let _guard = lock_trivy();
     let tmp = TempDir::new().expect("create temp dir");
